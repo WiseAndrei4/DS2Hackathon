@@ -1,3 +1,4 @@
+from typing import Literal
 """Runtime configuration, read from environment variables.
 
 In the cluster, CONT injects these through the module's ConfigMap
@@ -13,9 +14,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # --- Data source ---------------------------------------------------------
-    # "local"     -> read files from SAMPLES_DIR (works before the pilot datasets exist)
+    # "endpoints" -> the three Cluj-Napoca feeds on the hackathon data plane (default)
     # "connector" -> pull data through the DS2 (Eclipse EDC) connector
-    data_source: str = "local"
+    # "local"     -> read files from SAMPLES_DIR (offline development)
+    data_source: str = "endpoints"
     samples_dir: Path = Path(__file__).resolve().parent.parent / "samples"
 
     # --- DS2 connector (consumer side, our own IDT) --------------------------
@@ -33,16 +35,34 @@ class Settings(BaseSettings):
     transfer_poll_interval_s: float = 2.0
     connector_verify_tls: bool = True
 
-    # --- AI layer -----------------------------------------------------------
-    # Leave unset to run with the rule-based narrator only.
-    anthropic_api_key: str | None = None
-    llm_model: str = "claude-opus-5-5"
-    llm_effort: str = "medium"
-    llm_enabled: bool = True
+    # --- Hackathon data plane (DATA_SOURCE=endpoints) ------------------------
+    # The pilot datasets our connector already acquired. Each one is served at
+    # the same data plane URL; the access token decides which dataset you get.
+    dataplane_url: str = "https://ds2dataplane.idt.transilvaniait.ro/api/public"
+    vehicles_token: str | None = None   # live public transport vehicle positions
+    bikes_token: str | None = None      # bike-sharing stations
+    parking_token: str | None = None    # car park occupancy
+    endpoint_timeout_s: float = 30.0
+    live_ttl_s: float = 60.0            # how long a live snapshot is reused
+    poll_interval_s: float = 300.0      # background snapshots for history; 0 = off
+    history_max_snapshots: int = 2016   # 7 days at 5 min
 
     # --- Analysis -----------------------------------------------------------
     max_rows: int = 200_000
     anomaly_contamination: float = 0.02
+
+    # --- ML -----------------------------------------------------------------
+    # Trained models, written by `python scripts/train.py` and loaded by the server.
+    model_dir: Path = Path(__file__).resolve().parent.parent / "models"
+    # false: the server never fits a model; it uses MODEL_DIR (or "no change" until
+    # there is a model). true: it also retrains on its own every 30 min.
+    ml_auto_train: bool = False
+    # always: a trained XGBoost model is used even when, on the short history, it does not
+    #         beat "no change" (its measured error is still shown next to the baseline).
+    # when_better: only use it when it beats "no change" on the held-out recent data.
+    ml_use_model: Literal["always", "when_better"] = "always"
+    # Fewest examples (one series at one snapshot with a known value h minutes later) to fit a horizon.
+    ml_min_rows: int = 30
 
     # --- Cache --------------------------------------------------------------
     cache_dir: Path = Path("/tmp/ds2insight-cache")

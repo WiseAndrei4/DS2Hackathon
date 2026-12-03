@@ -4,16 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DS2 Insight Agent</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#5c667a; --line:#e3e6ec; --accent:#2f5fd0;
-          --crit:#c0392b; --warn:#b9770e; --info:#5c667a; --ok:#1e8449; }
+          --crit:#c0392b; --warn:#b9770e; --info:#5c667a; --ok:#1e8449;
+          --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
+          --ctx:#9aa0aa; --grid:#e9ebef; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#14171d; --card:#1c2028; --ink:#e6e9ef; --muted:#9aa3b5; --line:#2c323d; --accent:#7ea2ff; }
+    :root { --bg:#14171d; --card:#1c2028; --ink:#e6e9ef; --muted:#9aa3b5; --line:#2c323d; --accent:#7ea2ff;
+            --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+            --ctx:#6b7280; --grid:#2a2f38; }
   }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
   header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
   header h1 { font-size:18px; margin:0; margin-right:auto; }
+  header h1 a { color:inherit; text-decoration:none; cursor:pointer; }
+  header h1 a:hover { color:var(--accent); }
   select, button, input { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
   button { background:var(--accent); color:#fff; border:none; cursor:pointer; }
   button:disabled { opacity:.5; cursor:default; }
@@ -33,19 +41,46 @@
   .tag { font-size:11px; padding:1px 6px; border-radius:10px; border:1px solid var(--line); color:var(--muted); margin-left:6px; }
   #summary p { margin:.4em 0; }
   .muted { color:var(--muted); }
-  .ask { display:flex; gap:8px; }
-  .ask input { flex:1; }
-  #answer { white-space:pre-wrap; margin-top:10px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .topics { display:flex; gap:8px; flex-wrap:wrap; }
+  .topics button { background:var(--card); color:var(--ink); border:1px solid var(--line); }
+  .topics button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #answer { margin-top:12px; }
+  #answer ul { margin:.3em 0; padding-left:1.3em; }
+  #charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:16px; }
+  .chart { border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
+  .chart.wide { grid-column:1 / -1; }
+  .chart h3 { font-size:14px; margin:0 0 2px; }
+  .chart .unit { font-size:12px; color:var(--muted); margin-bottom:8px; }
+  .chart .note { font-size:12px; color:var(--muted); margin-top:8px; }
+  .hbar { display:grid; grid-template-columns:minmax(90px, 38%) 1fr auto; gap:4px 8px; align-items:center; font-size:12px; }
+  .hbar .lab { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink); }
+  .hbar .track { position:relative; height:14px; }
+  .hbar .b { position:absolute; top:0; height:14px; border-radius:0 4px 4px 0; }
+  .hbar .b.neg { border-radius:4px 0 0 4px; }
+  .hbar .zero { position:absolute; top:-2px; bottom:-2px; width:1px; background:var(--muted); }
+  .hbar .val { color:var(--muted); font-variant-numeric:tabular-nums; text-align:right; min-width:3em; }
+  .vbar { display:flex; align-items:flex-end; gap:2px; height:160px; border-bottom:1px solid var(--line); }
+  .vbar div { flex:1; background:var(--s1); border-radius:4px 4px 0 0; min-height:1px; }
+  .vlab { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); margin-top:4px; }
+  .hit:hover, .vbar div:hover { opacity:.75; }
+  .map { height:420px; border-radius:6px; z-index:0; }
+  .map .leaflet-tile-pane { filter:saturate(.55) opacity(.85); }
+  @media (prefers-color-scheme: dark) { .map .leaflet-tile-pane { filter:invert(1) hue-rotate(180deg) brightness(.85) saturate(.4); } }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; margin-top:8px; color:var(--ink); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+  svg.line text { fill:var(--muted); font-size:11px; }
+  #tip { position:fixed; pointer-events:none; background:var(--card); color:var(--ink); border:1px solid var(--line);
+         border-radius:6px; padding:5px 8px; font-size:12px; box-shadow:0 2px 8px rgba(0,0,0,.15); display:none; z-index:1000; max-width:320px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #charts { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>DS2 Insight Agent</h1>
+  <h1><a href="/" id="home" title="Back to start">DS2 Insight Agent</a></h1>
   <label>Dataset <select id="ds"></select></label>
   <label>Explain for <select id="persona">
     <option value="general">Anyone</option>
-    <option value="farmer">Farmer</option>
+    <option value="commuter">Commuter</option>
     <option value="city_officer">City officer</option>
     <option value="data_engineer">Data engineer</option>
   </select></label>
@@ -55,15 +90,17 @@
 <main id="out" hidden>
   <section class="card"><h2>What this data says</h2><div id="summary"></div><div id="src" class="muted"></div></section>
   <section class="card"><h2>Data quality</h2><div class="score" id="score"></div><div id="issues"></div></section>
-  <section class="card full"><h2>Ask a question</h2>
-    <div class="ask"><input id="q" placeholder="e.g. Which week had the highest average soil moisture?"><button id="askb">Ask</button></div>
-    <div id="answer"></div></section>
+  <section class="card full"><h2>Explain…</h2>
+    <div class="topics" id="topics"></div>
+    <div id="answer"></div>
+    <div id="charts"></div></section>
   <section class="card"><h2>Findings</h2><div id="insights"></div></section>
   <section class="card"><h2>Cleaning applied</h2><div id="norm" class="scroll"></div>
     <p><a id="dl" href="#">Download normalized CSV</a></p></section>
   <section class="card full"><h2>Fields</h2><div class="scroll"><table id="profile"></table></div></section>
   <section class="card full"><h2>Unusual records</h2><div class="scroll"><table id="anoms"></table></div></section>
 </main>
+<div id="tip"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -100,7 +137,7 @@ async function analyze() {
     const r = await api(`/api/datasets/${encodeURIComponent(id)}/analyze`, {persona: $("persona").value});
     $("out").hidden = false;
     $("summary").innerHTML = md(r.summary);
-    $("src").textContent = r.summary_source === "llm" ? "Written by AI from the analysis below." : "";
+    $("src").textContent = "Computed in this container from the data and the trained models.";
     $("score").textContent = Math.round(r.quality_score) + "/100";
     $("score").style.color = r.quality_score >= 80 ? "var(--ok)" : r.quality_score >= 60 ? "var(--warn)" : "var(--crit)";
     $("issues").innerHTML = r.quality_issues.map(i => `<div class="issue"><span class="sev ${i.severity}">${i.severity}</span>${esc(i.message)}</div>`).join("") || "<p class='muted'>No issues found.</p>";
@@ -112,20 +149,128 @@ async function analyze() {
       examples:(p.examples||[]).join(", ")})));
     table($("anoms"), r.anomalies.slice(0, 25));
     $("status").textContent = `${r.rows.toLocaleString()} rows · ${r.columns} fields`;
+    await loadTopics(id);
   } catch (e) { $("status").textContent = "Error: " + e.message; }
   $("go").disabled = false;
 }
-async function ask() {
-  const q = $("q").value.trim(); if (!q) return;
-  $("askb").disabled = true; $("answer").textContent = "Thinking…";
-  try {
-    const r = await api(`/api/datasets/${encodeURIComponent($("ds").value)}/ask`, {question:q, persona:$("persona").value});
-    $("answer").innerHTML = md(r.answer) + (r.tool_calls.length ? `<p class="muted">${r.tool_calls.length} computations on the data</p>` : "");
-  } catch (e) { $("answer").textContent = "Error: " + e.message; }
-  $("askb").disabled = false;
+async function loadTopics(id) {
+  $("answer").innerHTML = ""; $("charts").innerHTML = "";
+  const ts = await api(`/api/datasets/${encodeURIComponent(id)}/topics`);
+  $("topics").innerHTML = ts.map(t => `<button data-t="${esc(t.id)}">${esc(t.label)}</button>`).join("");
+  $("topics").querySelectorAll("button").forEach(b => b.onclick = () => explain(b));
 }
-$("go").onclick = analyze; $("askb").onclick = ask;
-$("q").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+async function explain(btn) {
+  const btns = $("topics").querySelectorAll("button");
+  btns.forEach(b => { b.disabled = true; b.classList.toggle("on", b === btn); });
+  $("answer").textContent = "Working it out…"; $("charts").innerHTML = "";
+  try {
+    const r = await api(`/api/datasets/${encodeURIComponent($("ds").value)}/explain`, {topic:btn.dataset.t, persona:$("persona").value});
+    $("answer").innerHTML = md(r.answer);
+    renderCharts(r.charts || []);
+  } catch (e) { $("answer").textContent = "Error: " + e.message; }
+  btns.forEach(b => b.disabled = false);
+}
+// ---------------------------------------------------------------- charts
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const color = slot => slot === "context" ? css("--ctx") : css("--s" + (((slot || 1) - 1) % 8 + 1));
+const num = v => Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : (+v).toLocaleString(undefined, {maximumFractionDigits: 1});
+const tip = $("tip");
+document.addEventListener("mousemove", e => {
+  const t = e.target.closest && e.target.closest("[data-tip]");
+  if (!t) { tip.style.display = "none"; return; }
+  tip.innerHTML = t.dataset.tip; tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = (e.clientY + 14) + "px";
+});
+function renderCharts(charts) {
+  const box = $("charts"); box.innerHTML = "";
+  for (const c of charts) {
+    const el = document.createElement("div");
+    el.className = "chart" + (c.type === "map" ? " wide" : "");
+    el.innerHTML = `<h3>${esc(c.title)}</h3>` + (c.unit ? `<div class="unit">${esc(c.unit)}</div>` : "<div class='unit'>&nbsp;</div>");
+    const body = document.createElement("div"); el.appendChild(body);
+    if (c.note) el.insertAdjacentHTML("beforeend", `<div class="note">${esc(c.note)}</div>`);
+    box.appendChild(el);
+    try {
+      if (c.type === "bar") (c.vertical ? vbar : hbar)(body, c);
+      else if (c.type === "line") line(body, c);
+      else if (c.type === "map") map(body, c);
+    } catch (e) { body.textContent = "Could not draw this chart."; console.error(e); }
+  }
+}
+function hbar(el, c) {
+  const vs = c.items.map(i => i.value), max = Math.max(0, ...vs), min = Math.min(0, ...vs), span = (max - min) || 1;
+  const z = -min / span * 100;
+  el.innerHTML = `<div class="hbar">` + c.items.map(i => {
+    const w = Math.abs(i.value) / span * 100, left = i.value >= 0 ? z : z - w;
+    const t = `<b>${esc(i.label)}</b><br>${num(i.value)} ${esc(c.unit || "")}` + (i.note ? `<br>${esc(i.note)}` : "");
+    return `<span class="lab" title="${esc(i.label)}">${esc(i.label)}</span>
+      <span class="track hit" data-tip="${esc(t)}">${min < 0 ? `<span class="zero" style="left:${z}%"></span>` : ""}
+        <span class="b${i.value < 0 ? " neg" : ""}" style="left:${left}%;width:${Math.max(w, .4)}%;background:${color(i.value < 0 ? 2 : 1)}"></span></span>
+      <span class="val">${num(i.value)}</span>`;
+  }).join("") + `</div>`;
+}
+function vbar(el, c) {
+  const max = Math.max(...c.items.map(i => i.value)) || 1;
+  el.innerHTML = `<div class="vbar">` + c.items.map(i =>
+    `<div style="height:${i.value / max * 100}%" data-tip="${esc(`<b>${esc(i.label)}</b><br>${num(i.value)} ${esc(c.unit)}`)}"></div>`).join("")
+    + `</div><div class="vlab"><span>${esc(c.items[0].label.split("–")[0])}</span><span>${esc(c.items.at(-1).label.split("–").at(-1))}</span></div>`;
+}
+function line(el, c) {
+  const W = 600, H = 220, L = 48, R = 12, T = 10, B = 28, n = c.x.length;
+  const all = c.series.flatMap(s => s.values).filter(v => v != null);
+  let lo = Math.min(...all), hi = Math.max(...all); if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * .1; lo = Math.max(lo >= 0 ? 0 : -Infinity, lo - pad); hi += pad;
+  const X = i => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1)), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  let g = "";
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4;
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${num(v)}</text>`; }
+  const step = Math.ceil(n / 8);
+  c.x.forEach((x, i) => { if (i % step === 0 || i === n - 1) g += `<text x="${X(i)}" y="${H - 8}" text-anchor="middle">${esc(x)}</text>`; });
+  c.series.forEach((s, si) => {
+    const col = color(si + 1);
+    g += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${s.values.map((v, i) => v == null ? "" : X(i) + "," + Y(v)).join(" ")}"/>`;
+    s.values.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i)}" cy="${Y(v)}" r="${n > 40 ? 2 : 4}" fill="${col}" stroke="var(--card)" stroke-width="2"/>
+      <rect x="${X(i) - (W - L - R) / Math.max(n, 2) / 2}" y="${T}" width="${(W - L - R) / Math.max(n, 2)}" height="${H - T - B}" fill="transparent"
+        data-tip="${esc(`<b>${esc(c.x[i])}</b><br>${num(v)} ${esc(c.unit)}`)}"/>`; });
+  });
+  el.innerHTML = `<svg class="line" viewBox="0 0 ${W} ${H}" width="100%">${g}</svg>`;
+}
+function map(el, c) {
+  const layers = c.layers.filter(l => l.points.length);
+  const sizes = layers.flatMap(l => l.points.map(p => p.size)).filter(v => v != null);
+  const smax = Math.max(...sizes, 1e-9);
+  const radius = p => p.size == null ? 6 : 5 + 11 * Math.sqrt(Math.max(p.size, 0) / smax);
+  el.insertAdjacentHTML("afterend", `<div class="legend">` + layers.map(l =>
+    `<span><i style="background:${color(l.slot)}"></i>${esc(l.name)} (${l.points.length})</span>`).join("") + `</div>`);
+  if (!window.L) return svgMap(el, layers, radius);
+  const div = document.createElement("div"); div.className = "map"; el.appendChild(div);
+  const m = L.map(div, {scrollWheelZoom: false});
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(m);
+  const groups = {}, bounds = [];
+  for (const l of layers) {
+    const ctx = l.slot === "context", col = color(l.slot);
+    const g = L.layerGroup(l.points.map(p => { bounds.push([p.lat, p.lon]);
+      return L.circleMarker([p.lat, p.lon], {radius: ctx ? 3.5 : radius(p), color: css("--card") || "#fff", weight: ctx ? 1 : 2,
+        fillColor: col, fillOpacity: ctx ? .7 : .85}).bindTooltip(esc(p.label)); }));
+    g.addTo(m); groups[`<span style="color:${col}">●</span> ${esc(l.name)}`] = g;
+  }
+  if (layers.length > 1) L.control.layers(null, groups, {collapsed: false}).addTo(m);
+  m.fitBounds(bounds, {padding: [20, 20], maxZoom: 15});
+}
+function svgMap(el, layers, radius) { // offline fallback: plain scatter of longitude/latitude
+  const all = layers.flatMap(l => l.points), W = 600, H = 380, P = 16;
+  const x0 = Math.min(...all.map(p => p.lon)), x1 = Math.max(...all.map(p => p.lon)) || x0 + 1;
+  const y0 = Math.min(...all.map(p => p.lat)), y1 = Math.max(...all.map(p => p.lat)) || y0 + 1;
+  const X = v => P + (v - x0) / ((x1 - x0) || 1) * (W - 2 * P), Y = v => H - P - (v - y0) / ((y1 - y0) || 1) * (H - 2 * P);
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="border:1px solid var(--line);border-radius:6px">` +
+    layers.map(l => l.points.map(p => `<circle cx="${X(p.lon)}" cy="${Y(p.lat)}" r="${l.slot === "context" ? 3 : radius(p)}"
+      fill="${color(l.slot)}" fill-opacity=".85" stroke="var(--card)" stroke-width="1.5" data-tip="${esc(esc(p.label))}"/>`).join("")).join("") +
+    `</svg><div class="note">Map tiles could not load (offline); points are drawn by longitude and latitude.</div>`;
+}
+$("go").onclick = analyze;
+$("home").onclick = e => { e.preventDefault(); location.reload(); };
 load();
 </script>
 </body>

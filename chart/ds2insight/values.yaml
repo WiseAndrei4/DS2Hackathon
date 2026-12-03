@@ -1,0 +1,25 @@
+# Values for the ds2insight agent (one component: ds2insightagent).
+# Everything under `config` becomes environment variables in the container
+# (ConfigMap, so every value must be a quoted string).
+#
+# Keep the tokens EMPTY in git. run.sh fills them in from .env
+# in the copy it zips for the Marketplace (dist/ds2insight.zip).
+ds2insightagent:
+  config:
+    # endpoints = the pilot datasets on the provider data plane (hackathon)
+    # connector = pull through our own EDC connector (contract agreements)
+    DATA_SOURCE: "endpoints"
+    DATAPLANE_URL: "https://ds2dataplane.idt.transilvaniait.ro/api/public"
+    VEHICLES_TOKEN: ""
+    BIKES_TOKEN: ""
+    PARKING_TOKEN: ""
+    LIVE_TTL_S: "60"
+    POLL_INTERVAL_S: "300"
+    HISTORY_MAX_SNAPSHOTS: "2016"
+    CACHE_DIR: "/data/cache"
+    # Connector mode only
+    CONNECTOR_MANAGEMENT_URL: "http://ds2controlplane.ds2connector:8081/api/management"
+    # ML: models baked into the image (models/, from scripts/train.py).
+    # Retrain in place with POST /api/ml/train; "true" = retrain automatically.
+    MODEL_DIR: "/srv/models"
+    ML_AUTO_TRAIN: "false"

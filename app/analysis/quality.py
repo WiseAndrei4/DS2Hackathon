@@ -27,7 +27,12 @@ PLAUSIBLE = {
 WEIGHT = {"info": 0.5, "warning": 3, "critical": 10}
 
 
-def check(df: pd.DataFrame, prof: list[ColumnProfile]) -> tuple[float, list[QualityIssue]]:
+def check(df: pd.DataFrame, prof: list[ColumnProfile], optional: set[str] | frozenset = frozenset(),
+          snapshot: bool = False, explained: set[str] | frozenset = frozenset()) -> tuple[float, list[QualityIssue]]:
+    """`optional`: columns that are sparse by design (e.g. sub-zones only some car
+    parks have); they are reported once, not penalised. `snapshot`: a live
+    snapshot, so its timestamps are "last seen" values, not a time series.
+    `explained`: columns whose gaps a domain check already reports once."""
     issues: list[QualityIssue] = []
     n = len(df)
     if n == 0:
@@ -38,9 +43,20 @@ def check(df: pd.DataFrame, prof: list[ColumnProfile]) -> tuple[float, list[Qual
         issues.append(QualityIssue(severity="warning" if dups / n < 0.05 else "critical", check="duplicates",
                                    message=f"{dups} duplicate rows ({100*dups/n:.1f}%)", affected_rows=dups))
 
+    opt = [p for p in prof if p.name in optional]
+    if opt:
+        filled = int(df[[p.name for p in opt]].notna().any(axis=1).sum())
+        issues.append(QualityIssue(severity="info", check="optional_fields", message=(
+            f"{len(opt)} optional fields ({', '.join(p.label for p in opt[:4])}{'...' if len(opt) > 4 else ''}) "
+            f"are only filled for {filled} of {n} records. That is expected, not an error.")))
+
     for p in prof:
         s = df[p.name]
-        if p.missing_pct >= 50:
+        if p.name in optional:
+            continue
+        if p.name in explained:
+            pass
+        elif p.missing_pct >= 50:
             issues.append(QualityIssue(severity="critical", check="missing", column=p.name,
                                        message=f"'{p.label}' is {p.missing_pct:.0f}% empty", affected_rows=int(s.isna().sum())))
         elif p.missing_pct >= 5:
@@ -50,7 +66,7 @@ def check(df: pd.DataFrame, prof: list[ColumnProfile]) -> tuple[float, list[Qual
             issues.append(QualityIssue(severity="info", check="missing", column=p.name,
                                        message=f"'{p.label}' has a few missing values ({p.missing_pct:.1f}%)", affected_rows=int(s.isna().sum())))
 
-        if p.unique == 1 and n > 1:
+        if p.unique == 1 and n > 1 and p.name not in explained:
             issues.append(QualityIssue(severity="info", check="constant", column=p.name,
                                        message=f"'{p.label}' has the same value in every row"))
 
@@ -80,7 +96,7 @@ def check(df: pd.DataFrame, prof: list[ColumnProfile]) -> tuple[float, list[Qual
                 issues.append(QualityIssue(severity="warning", check="future_dates", column=p.name,
                                            message=f"{future} timestamps are in the future", affected_rows=future))
             d = ts.sort_values().diff().dropna()
-            if len(d) > 5:
+            if len(d) > 5 and not snapshot:
                 med = d.median()
                 gaps = int((d > med * 5).sum()) if med > pd.Timedelta(0) else 0
                 if gaps:

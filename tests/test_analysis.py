@@ -4,7 +4,6 @@ import numpy as np
 import pandas as pd
 
 from app.analysis import insights, normalize, profiler, quality
-from app.explain.agent import run_tool
 from app.ingest import to_dataframe
 from app.sources.base import RawData
 
@@ -68,21 +67,3 @@ def test_quality_and_insights():
     kinds = {i.kind for i in ins}
     assert {"trend", "correlation", "anomaly"} <= kinds
     assert {50, 300} <= {a["_row"] for a in anomalies}
-
-
-def test_agent_tools():
-    df = _series()
-    prof = profiler.profile(df, {})
-    from app.models import DatasetInfo, Report
-    rep = Report(dataset=DatasetInfo(id="x", title="x", source="local"), rows=len(df), columns=4, profile=prof,
-                 quality_score=100, quality_issues=[], normalization=[], insights=[], anomalies=[{"_row": 1}],
-                 summary="", summary_source="rules", preview=[])
-    r = run_tool("aggregate", {"column": "temp", "agg": "max", "group_by": "site", "time_bucket": None, "filters": []}, df, rep)
-    assert set(r["result"]) == {"a", "b"}
-    r = run_tool("aggregate", {"column": "temp", "agg": "mean", "group_by": None, "time_bucket": "day",
-                               "filters": [{"column": "site", "op": "==", "value": "a"}]}, df, rep)
-    assert len(r["result"]) >= 20
-    r = run_tool("get_rows", {"filters": [{"column": "temp", "op": ">", "value": 60}], "sort_by": "temp",
-                              "descending": True, "limit": 5}, df, rep)
-    assert r["matched"] == 2
-    assert run_tool("get_anomalies", {"limit": 3}, df, rep) == [{"_row": 1}]

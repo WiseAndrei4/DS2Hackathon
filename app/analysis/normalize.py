@@ -69,7 +69,11 @@ def extract_unit(name: str) -> tuple[str, str | None]:
     return raw, None
 
 
-def _try_numeric(s: pd.Series) -> pd.Series | None:
+# Columns whose name says "code" may mix numbers and letters ("850", "13BEO").
+ID_HINT = re.compile(r"(^|_)(id|code|key|label|number|nr|no|plate|name|ref)$", re.I)
+
+
+def _try_numeric(s: pd.Series, name: str = "") -> pd.Series | None:
     if s.dtype != object and not pd.api.types.is_string_dtype(s):
         return None
     txt = s.dropna().astype(str).str.strip()
@@ -89,6 +93,8 @@ def _try_numeric(s: pd.Series) -> pd.Series | None:
     cleaned = cleaned.where(~euro, cleaned.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
     cleaned = cleaned.str.replace(",", "", regex=False)
     num = pd.to_numeric(cleaned, errors="coerce")
+    if ID_HINT.search(name) and num.isna().any() and txt[num.isna()].str.contains(r"[A-Za-z]").any():
+        return None  # an identifier with some alphanumeric codes: parsing would lose them
     if num.notna().mean() >= 0.9:
         out = pd.to_numeric(
             s.astype(str).str.strip().str.replace(r"[%\s ]", "", regex=True), errors="coerce"
@@ -186,7 +192,7 @@ def normalize(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str | None], li
             df[c] = dt
             steps.append(NormalizationStep(column=c, action="datetime", detail="parsed as date/time"))
             continue
-        num = _try_numeric(df[c])
+        num = _try_numeric(df[c], c)
         if num is not None:
             df[c] = num
             steps.append(NormalizationStep(column=c, action="numeric", detail="text numbers parsed (decimal commas, thousands separators, %)"))

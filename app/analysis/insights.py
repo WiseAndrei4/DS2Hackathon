@@ -148,8 +148,9 @@ def seasonality(df: pd.DataFrame, prof: list[ColumnProfile]) -> list[Insight]:
 
 
 def correlations(df: pd.DataFrame, prof: list[ColumnProfile], top: int = 5) -> list[Insight]:
-    num = [c for c in _cols(prof, "numeric") if df[c].nunique() > 2]
-    if len(num) < 2:
+    skip = set(df.attrs.get("no_correlation", ())) | set(df.attrs.get("optional", ()))
+    num = [c for c in _cols(prof, "numeric") if df[c].nunique() > 2 and c not in skip]
+    if len(num) < 2 or len(df) < 15:  # too few records for a correlation to mean anything
         return []
     corr = df[num].corr(method="spearman")
     pairs = []
@@ -171,7 +172,8 @@ def correlations(df: pd.DataFrame, prof: list[ColumnProfile], top: int = 5) -> l
 
 
 def segments(df: pd.DataFrame, prof: list[ColumnProfile], top: int = 4) -> list[Insight]:
-    cats = [c for c in _cols(prof, "categorical") if 2 <= df[c].nunique() <= 30]
+    skip = set(df.attrs.get("no_segment", ()))
+    cats = [c for c in _cols(prof, "categorical") if 2 <= df[c].nunique() <= 30 and c not in skip]
     nums = _cols(prof, "numeric")
     out = []
     for g in cats:
@@ -196,8 +198,12 @@ def segments(df: pd.DataFrame, prof: list[ColumnProfile], top: int = 4) -> list[
     return sorted(out, key=lambda i: -i.score)[:top]
 
 
-def extract(df: pd.DataFrame, prof: list[ColumnProfile], contamination: float) -> tuple[list[Insight], list[dict]]:
+def extract(df: pd.DataFrame, prof: list[ColumnProfile], contamination: float,
+            extra: list[Insight] | None = None) -> tuple[list[Insight], list[dict]]:
+    """`extra`: domain insights. On a live snapshot the timestamps are "last
+    seen" values, not a time axis, so trend and seasonality are skipped."""
     anomalies, a_ins = detect_anomalies(df, prof, contamination)
-    ins = a_ins + trends(df, prof) + seasonality(df, prof) + correlations(df, prof) + segments(df, prof)
+    timeline = [] if df.attrs.get("snapshot") else trends(df, prof) + seasonality(df, prof)
+    ins = (extra or []) + a_ins + timeline + correlations(df, prof) + segments(df, prof)
     ins.sort(key=lambda i: -i.score)
     return ins, anomalies

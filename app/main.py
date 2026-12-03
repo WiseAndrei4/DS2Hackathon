@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -10,20 +11,43 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from app.config import get_settings
 from app.connector.edc_client import ConnectorError
-from app.explain import agent
-from app.models import AnalyzeRequest, AskRequest, AskResponse, DatasetInfo, Report
+from app.explain.qa import QA
+from app.explain.topics import Explainer
+from app.ml.engine import FEEDS, MobilityML
+from app.models import AnalyzeRequest, AskRequest, AskResponse, ExplainRequest, DatasetInfo, Forecast, Plan, Report
 from app.pipeline import Pipeline
 from app.sources.connector_source import ConnectorSource
+from app.sources.endpoint_source import EndpointSource
 from app.sources.local_source import LocalSource
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 settings = get_settings()
 
-source = ConnectorSource(settings) if settings.data_source == "connector" else LocalSource(settings.samples_dir)
+if settings.data_source == "connector":
+    source = ConnectorSource(settings)
+elif settings.data_source == "endpoints":
+    source = EndpointSource(settings)
+else:
+    source = LocalSource(settings.samples_dir)
 pipeline = Pipeline(settings, source)
+ml = MobilityML(settings, source, pipeline)
+pipeline.extra_insights = ml.insights_for
+qa = QA(pipeline, ml)
+explainer = Explainer(qa)
 
-app = FastAPI(title="DS2 Insight Agent", version="0.1.0",
-              description="Turns data pulled through a DS2 connector into explanations people understand.")
+
+@asynccontextmanager
+async def lifespan(_app):
+    if isinstance(source, EndpointSource):
+        source.start()  # record snapshots of the live feeds for the history datasets
+    yield
+    if isinstance(source, EndpointSource):
+        source.stop()
+
+
+app = FastAPI(title="DS2 Insight Agent", version="0.3.0", lifespan=lifespan,
+              description="Turns the Cluj-Napoca mobility feeds into forecasts, planning recommendations and "
+                          "explanations people understand. All models run in this container.")
 STATIC = Path(__file__).parent / "static"
 
 
@@ -45,8 +69,7 @@ def ui():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "data_source": source.name,
-            "llm": bool(settings.anthropic_api_key and settings.llm_enabled), "model": settings.llm_model}
+    return {"status": "ok", "data_source": source.name, "ml_feeds": ml.feeds}
 
 
 @app.get("/api/datasets", response_model=list[DatasetInfo])
@@ -57,15 +80,72 @@ def datasets():
 @app.post("/api/datasets/{dataset_id}/analyze", response_model=Report)
 def analyze(dataset_id: str, req: AnalyzeRequest | None = None):
     req = req or AnalyzeRequest()
-    return _handle(lambda: pipeline.analyze(dataset_id, req.persona, req.use_llm))
+    return _handle(lambda: pipeline.analyze(dataset_id, req.persona))
 
 
 @app.post("/api/datasets/{dataset_id}/ask", response_model=AskResponse)
 def ask(dataset_id: str, req: AskRequest):
-    def run():
-        report = pipeline.analyze(dataset_id, req.persona, use_llm=False)
-        return agent.ask(settings, req.question, pipeline.frame(dataset_id), report, req.persona)
-    return _handle(run)
+    """Answered locally: an intent classifier picks the computation, the data and models give the numbers."""
+    return _handle(lambda: qa.answer(req.question, dataset_id, pipeline.analyze(dataset_id, req.persona)))
+
+
+@app.get("/api/datasets/{dataset_id}/topics")
+def topics(dataset_id: str):
+    """The explanations available for this dataset (the buttons in the UI)."""
+    return explainer.topics(dataset_id)
+
+
+@app.post("/api/datasets/{dataset_id}/explain", response_model=AskResponse)
+def explain(dataset_id: str, req: ExplainRequest):
+    """A fixed, thorough explanation of one side of the data, computed from the data and models."""
+    return _handle(lambda: explainer.explain(req.topic, dataset_id, pipeline.analyze(dataset_id, req.persona)))
+
+
+@app.get("/api/forecast/{feed}", response_model=Forecast)
+def forecast(feed: str):
+    """XGBoost forecasts for the next 15/30/60 min: bikes per station, free spaces per car park,
+    public transport speed per area. Each horizon has a model card with its measured error."""
+    if feed not in FEEDS:
+        raise HTTPException(404, f"unknown feed {feed!r}; one of {list(FEEDS)}")
+    return _handle(lambda: ml.forecast(feed))
+
+
+@app.get("/api/plan", response_model=Plan)
+def plan():
+    """Where new bike stations, bus/bike lanes and mobility hubs should go, and which stations to rebalance."""
+    if not ml.feeds:
+        raise HTTPException(400, "planning needs DATA_SOURCE=endpoints with the Cluj feeds")
+    return _handle(ml.plan)
+
+
+@app.get("/api/ml/status")
+def ml_status():
+    """History recorded per feed and which horizons have a trained model."""
+    return ml.status()
+
+
+@app.post("/api/ml/train")
+def ml_train(feeds: str | None = None, sites: bool = True):
+    """Fit the models on the history this container recorded and save them to MODEL_DIR.
+    Same as `python scripts/train.py`, for a deployed agent. Runs only when called."""
+    if not ml.feeds:
+        raise HTTPException(400, "training needs DATA_SOURCE=endpoints with the Cluj feeds")
+    out: dict = {}
+    for feed in (feeds.split(",") if feeds else ml.feeds):
+        if feed not in FEEDS:
+            raise HTTPException(404, f"unknown feed {feed!r}; one of {list(FEEDS)}")
+        try:
+            out[feed] = {h: {"method": m.method, "mae": m.mae, "baseline_mae": m.baseline_mae, "skill": m.skill,
+                             "note": m.note} for h, m in ml.train_forecast(feed).items()}
+        except (KeyError, ValueError, ConnectorError) as e:
+            out[feed] = {"error": str(e)}
+    if sites and ml.available("bikes"):
+        try:
+            card = ml.train_site()
+            out["bike_sites"] = {"method": card.method, "cv_rank_corr": card.cv_rank_corr, "note": card.note}
+        except (KeyError, ValueError, ConnectorError) as e:
+            out["bike_sites"] = {"error": str(e)}
+    return out
 
 
 @app.get("/api/datasets/{dataset_id}/normalized.csv")

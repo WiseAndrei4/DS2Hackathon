@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Persona = Literal["general", "farmer", "city_officer", "data_engineer"]
+Persona = Literal["general", "commuter", "city_officer", "data_engineer"]
 
 
 class DatasetInfo(BaseModel):
@@ -36,7 +36,7 @@ class QualityIssue(BaseModel):
 
 
 class Insight(BaseModel):
-    kind: str  # trend | correlation | anomaly | distribution | seasonality
+    kind: str  # trend | correlation | anomaly | seasonality | segment | status | forecast | recommendation
     title: str
     detail: str
     columns: list[str] = Field(default_factory=list)
@@ -60,13 +60,11 @@ class Report(BaseModel):
     insights: list[Insight]
     anomalies: list[dict[str, Any]]
     summary: str
-    summary_source: Literal["llm", "rules"]
     preview: list[dict[str, Any]]
 
 
 class AnalyzeRequest(BaseModel):
     persona: Persona = "general"
-    use_llm: bool = True
 
 
 class AskRequest(BaseModel):
@@ -74,7 +72,75 @@ class AskRequest(BaseModel):
     persona: Persona = "general"
 
 
+class ExplainRequest(BaseModel):
+    topic: str
+    persona: Persona = "general"
+
+
 class AskResponse(BaseModel):
     answer: str
-    source: Literal["llm", "rules"]
+    source: Literal["ml", "rules"]  # ml: intent classifier + models; rules: fallback help text
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    charts: list[dict[str, Any]] = Field(default_factory=list)  # see app/explain/charts.py
+
+
+# --------------------------------------------------------------------------- forecasting & planning
+
+class ModelCard(BaseModel):
+    """What a model is, how it was checked and how far to trust it."""
+    name: str
+    method: str  # xgboost | persistence | heuristic
+    horizon_min: int | None = None
+    train_rows: int = 0
+    test_rows: int = 0
+    mae: float | None = None           # typical error of what is used
+    baseline_mae: float | None = None  # error of "no change"
+    skill: float | None = None         # 1 - model error / baseline error
+    cv_rank_corr: float | None = None  # site model: predicted vs measured use, on unseen stations
+    unit: str = ""
+    top_features: list[str] = Field(default_factory=list)
+    note: str = ""
+    trained_at: str | None = None      # when scripts/train.py saved it; None = no trained model
+
+
+
+class Prediction(BaseModel):
+    id: str
+    name: str
+    latitude: float | None = None
+    longitude: float | None = None
+    now: float | None = None
+    capacity: float | None = None
+    forecast: dict[str, float] = Field(default_factory=dict)  # "+15" -> value
+    flag: str | None = None
+
+
+class Forecast(BaseModel):
+    feed: str
+    target: str
+    unit: str
+    at: str | None = None
+    history_snapshots: int = 0
+    history_hours: float = 0.0
+    models: list[ModelCard] = Field(default_factory=list)
+    predictions: list[Prediction] = Field(default_factory=list)
+    insights: list[Insight] = Field(default_factory=list)
+
+
+class Recommendation(BaseModel):
+    kind: str  # new_bike_station | bus_or_bike_lane | mobility_hub | transit_gap | rebalance
+    title: str
+    detail: str
+    latitude: float | None = None
+    longitude: float | None = None
+    map_url: str | None = None
+    score: float = 0.0
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class Plan(BaseModel):
+    generated_at: str
+    site_model: ModelCard | None = None
+    recommendations: list[Recommendation] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    map: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
