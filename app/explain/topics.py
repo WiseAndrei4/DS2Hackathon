@@ -12,6 +12,7 @@ from collections import defaultdict
 
 from app.analysis.insights import fmt
 from app.explain.charts import Charts
+from app.explain.qa import method_words
 from app.models import AskResponse, Report
 
 TYPE_WORDS = {
@@ -177,8 +178,8 @@ class Explainer:
 
     def _anomalies(self, r: Report, feed, calls) -> str:
         out = ["An unusual record is one whose combination of values is far from the rest — for example a very "
-               "high value together with a very low one that normally go together. They are found with an "
-               "Isolation Forest, which measures how easily a record can be separated from all the others. "
+               "high value together with a very low one that normally go together. They are found by a "
+               "model that measures how easily a record can be separated from all the others. "
                "Unusual does not mean wrong: it can be a real event, or a sensor or entry error worth checking."]
         if not r.anomalies:
             return "\n\n".join(out + ["No unusual records were found in this data."])
@@ -219,6 +220,8 @@ class Explainer:
     def _forecast(self, r: Report, feed, calls) -> str:
         f = self.ml.forecast(feed)
         calls.append({"tool": "forecast", "input": {"feed": feed}})
+        whole = feed != "vehicles"  # bikes and spaces are counts; speeds keep one decimal
+        num = (lambda v: f"{v:,.0f}") if whole else (lambda v: f"{v:.1f}")
         intro = (f"The forecast predicts **{f.target}** ({f.unit}) 15, 30 and 60 minutes ahead, from "
                  f"{f.history_snapshots} recorded snapshots ({f.history_hours} h of history).")
         if not f.predictions:
@@ -230,20 +233,23 @@ class Explainer:
         n = len(f.predictions)
         div = n if feed == "vehicles" else 1
         out.append(f"\n**Overall ({agg}, {n} {'areas' if feed == 'vehicles' else 'locations'})**")
-        out.append(f"- Now: {fmt(now / div)}")
+        out.append(f"- Now: {num(now / div)} {f.unit}")
         for h in hs:
-            out.append(f"- In {h} min: {fmt(sum(p.forecast.get(f'+{h}', p.now or 0) for p in f.predictions) / div)}")
+            out.append(f"- In {h} min: {num(sum(p.forecast.get(f'+{h}', p.now or 0) for p in f.predictions) / div)} {f.unit}")
         last = f"+{hs[-1]}"
         flagged = [p for p in f.predictions if p.flag]
         if flagged:
             out.append("\n**Places flagged**")
-            out += [f"- **{p.name}**: {p.flag} ({fmt(p.now)} now → {fmt(p.forecast.get(last))} in {hs[-1]} min)"
+            out += [f"- **{p.name}**: {p.flag} ({num(p.now or 0)} now → {num(p.forecast.get(last, 0))} in {hs[-1]} min)"
                     for p in flagged[:12]]
-        delta = sorted(f.predictions, key=lambda p: p.forecast.get(last, 0) - (p.now or 0))
-        out.append(f"\n**Biggest drops in the next {hs[-1]} min**")
-        out += [f"- **{p.name}**: {fmt(p.now)} → {fmt(p.forecast.get(last))}" for p in delta[:6]]
-        out.append(f"\n**Biggest rises in the next {hs[-1]} min**")
-        out += [f"- **{p.name}**: {fmt(p.now)} → {fmt(p.forecast.get(last))}" for p in delta[::-1][:6]]
+        change = lambda p: p.forecast.get(last, p.now or 0) - (p.now or 0)
+        step = 0.5 if whole else 0.05  # smaller moves round to "no change"
+        downs = sorted((p for p in f.predictions if change(p) <= -step), key=change)
+        ups = sorted((p for p in f.predictions if change(p) >= step), key=change, reverse=True)
+        for title, ps in ((f"Biggest drops in the next {hs[-1]} min", downs), (f"Biggest rises in the next {hs[-1]} min", ups)):
+            out.append(f"\n**{title}**")
+            out += ([f"- **{p.name}**: {num(p.now or 0)} → {num(p.forecast.get(last, 0))}" for p in ps[:6]]
+                    or ["- None expected."])
         out.append("\n**How far to trust it**")
         for h in hs:
             line = self.qa._method_line(f, h)
@@ -269,7 +275,7 @@ class Explainer:
         if not p.recommendations:
             out.append("\nNo suggestions yet.")
         if p.site_model:
-            out.append(f"\n_Bike station sites: {p.site_model.method}; {p.site_model.note}._")
+            out.append(f"\n_Bike station sites: {method_words(p.site_model.method)}; {p.site_model.note}._")
         if p.notes:
             out.append("\n" + " ".join(p.notes))
         return "\n".join(out)

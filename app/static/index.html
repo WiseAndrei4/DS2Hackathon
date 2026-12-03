@@ -17,9 +17,12 @@
             --ctx:#6b7280; --grid:#2a2f38; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
   header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
-  header h1 { font-size:18px; margin:0; margin-right:auto; }
+  header h1 { font-size:18px; margin:0; line-height:1.2; }
+  header .brand { margin-right:auto; }
+  header .tagline { font-size:12px; color:var(--muted); }
   header h1 a { color:inherit; text-decoration:none; cursor:pointer; }
   header h1 a:hover { color:var(--accent); }
   select, button, input { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
@@ -45,7 +48,11 @@
   .topics button { background:var(--card); color:var(--ink); border:1px solid var(--line); }
   .topics button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   #answer { margin-top:12px; }
-  #answer ul { margin:.3em 0; padding-left:1.3em; }
+  #answer ul, #summary ul { margin:.3em 0 .6em; padding-left:1.3em; }
+  #answer li, #summary li { margin:.25em 0; }
+  #answer p, #summary p { margin:.45em 0; }
+  .mdh { font-weight:600; margin-top:1em !important; }
+  code { font-size:.9em; background:var(--bg); padding:1px 4px; border-radius:4px; }
   #charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:16px; }
   .chart { border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
   .chart.wide { grid-column:1 / -1; }
@@ -71,12 +78,30 @@
   svg.line text { fill:var(--muted); font-size:11px; }
   #tip { position:fixed; pointer-events:none; background:var(--card); color:var(--ink); border:1px solid var(--line);
          border-radius:6px; padding:5px 8px; font-size:12px; box-shadow:0 2px 8px rgba(0,0,0,.15); display:none; z-index:1000; max-width:320px; }
+  #welcome { max-width:1200px; margin:0 auto; padding:32px 24px; }
+  #welcome .hero { font-size:26px; font-weight:600; margin:0 0 6px; }
+  #welcome .lead { color:var(--muted); max-width:760px; margin:0 0 24px; font-size:16px; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:28px; }
+  .steps div { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .steps b { display:block; color:var(--accent); font-size:13px; text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
+  .picks { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px; }
+  .pick { text-align:left; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .pick:hover { border-color:var(--accent); }
+  .pick b { display:block; margin-bottom:4px; }
+  .pick span { color:var(--muted); font-size:13px; }
+  .grade { font-size:14px; color:var(--muted); margin-left:6px; font-weight:400; }
+  .hint { color:var(--muted); font-size:13px; margin:-4px 0 10px; }
+  footer { max-width:1200px; margin:0 auto; padding:8px 24px 32px; color:var(--muted); font-size:12px; }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent);
+          border-radius:50%; animation:spin .8s linear infinite; vertical-align:-1px; margin-right:6px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } #charts { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <h1><a href="/" id="home" title="Back to start">DS2 Insight Agent</a></h1>
+  <div class="brand"><h1><a href="/" id="home" title="Back to start">DS2 Insight Agent</a></h1>
+    <div class="tagline">Cluj-Napoca mobility data, cleaned, forecast and explained</div></div>
   <label>Dataset <select id="ds"></select></label>
   <label>Explain for <select id="persona">
     <option value="general">Anyone</option>
@@ -87,30 +112,53 @@
   <button id="go">Analyze</button>
   <span id="status" class="muted"></span>
 </header>
+<section id="welcome">
+  <p class="hero">What is happening on Cluj-Napoca's streets, and what should the city build next?</p>
+  <p class="lead">This agent reads the city's live bus, bike-sharing and parking feeds, checks and cleans them,
+    forecasts the next hour with models trained on the recorded history, and explains it all in plain words,
+    with charts and maps.</p>
+  <div class="steps">
+    <div><b>1 · Pick a dataset</b>Live buses and trams, bike stations, car parks, or their recorded history.</div>
+    <div><b>2 · Choose who it's for</b>Anyone, a commuter, a city officer or a data engineer: the summary adapts.</div>
+    <div><b>3 · Explore</b>Read the summary, then open any explanation: right now, the next hour, what to build.</div>
+  </div>
+  <div class="picks" id="picks"></div>
+</section>
 <main id="out" hidden>
   <section class="card"><h2>What this data says</h2><div id="summary"></div><div id="src" class="muted"></div></section>
   <section class="card"><h2>Data quality</h2><div class="score" id="score"></div><div id="issues"></div></section>
-  <section class="card full"><h2>Explain…</h2>
+  <section class="card full"><h2>Explain this data</h2>
+    <p class="hint">Each button opens a detailed explanation with charts. Every number is computed from the data or the trained models.</p>
     <div class="topics" id="topics"></div>
     <div id="answer"></div>
     <div id="charts"></div></section>
   <section class="card"><h2>Findings</h2><div id="insights"></div></section>
   <section class="card"><h2>Cleaning applied</h2><div id="norm" class="scroll"></div>
-    <p><a id="dl" href="#">Download normalized CSV</a></p></section>
-  <section class="card full"><h2>Fields</h2><div class="scroll"><table id="profile"></table></div></section>
+    <p><a id="dl" href="#">Download the cleaned data (CSV)</a></p></section>
+  <section class="card full"><h2>Fields in this dataset</h2><div class="scroll"><table id="profile"></table></div></section>
   <section class="card full"><h2>Unusual records</h2><div class="scroll"><table id="anoms"></table></div></section>
 </main>
+<footer>Runs entirely in this container: no external AI service. Data: Cluj-Napoca open mobility feeds via the DS2 data space.
+  Map tiles © OpenStreetMap contributors.</footer>
 <div id="tip"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-function md(t) { // minimal, safe markdown: escape first, then bold/italic/bullets
-  return esc(t).split(/\n{2,}/).map(p => {
-    const lines = p.split("\n");
-    const fmt = s => s.replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/(^|\W)_(.+?)_(\W|$)/g,"$1<i>$2</i>$3");
-    if (lines.every(l => /^\s*[-*] /.test(l))) return "<ul>"+lines.map(l=>"<li>"+fmt(l.replace(/^\s*[-*] /,""))+"</li>").join("")+"</ul>";
-    return lines.map(l => /^\s*[-*] /.test(l) ? "• "+fmt(l.replace(/^\s*[-*] /,"")) : (/^#+ /.test(l) ? "<b>"+fmt(l.replace(/^#+ /,""))+"</b>" : fmt(l))).map(l=>"<p>"+l+"</p>").join("");
-  }).join("");
+function md(t) { // minimal, safe markdown: escape first, then headings, bold/italic and bullet lists
+  const fmt = s => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|\W)_(.+?)_(\W|$)/g, "$1<i>$2</i>$3")
+                    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = []; let list = null;
+  for (const raw of esc(t).split("\n")) {
+    const l = raw.trimEnd();
+    const item = l.match(/^\s*[-*] (.*)$/);
+    if (item) { (list = list || []).push("<li>" + fmt(item[1]) + "</li>"); continue; }
+    if (list) { out.push("<ul>" + list.join("") + "</ul>"); list = null; }
+    if (!l.trim()) continue;
+    const h = l.match(/^#+ (.*)$/) || l.match(/^\*\*([^*]+)\*\*$/);
+    out.push(h ? "<p class='mdh'>" + fmt(h[1]) + "</p>" : "<p>" + fmt(l) + "</p>");
+  }
+  if (list) out.push("<ul>" + list.join("") + "</ul>");
+  return out.join("");
 }
 function table(el, rows, cols) {
   if (!rows.length) { el.innerHTML = "<tr><td class='muted'>None</td></tr>"; return; }
@@ -123,33 +171,49 @@ async function api(path, body) {
   if (!r.ok) throw new Error((await r.json().catch(()=>({detail:r.statusText}))).detail);
   return r.json();
 }
+const KIND = {status:"Now", forecast:"Forecast", recommendation:"Suggestion", trend:"Trend", seasonality:"Daily pattern",
+  correlation:"Linked values", segment:"Group difference", anomaly:"Unusual", data_freshness:"Freshness",
+  accessibility:"Accessibility", maintenance:"Maintenance"};
+const TYPE = {timestamp:"date & time", numeric:"number", categorical:"category", identifier:"ID", geo_lat:"latitude",
+  geo_lon:"longitude", text:"text", boolean:"yes / no"};
+const SEV = {critical:"serious", warning:"watch", info:"note"};
 async function load() {
   try {
     const ds = await api("/api/datasets");
     $("ds").innerHTML = ds.map(d => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
+    $("picks").innerHTML = ds.map(d => `<button class="pick" data-id="${esc(d.id)}"><b>${esc(d.title)}</b>
+      <span>${esc((d.description || "").split(". ")[0])}</span></button>`).join("");
+    $("picks").querySelectorAll(".pick").forEach(b => b.onclick = () => { $("ds").value = b.dataset.id; analyze(); });
     if (!ds.length) $("status").textContent = "No datasets available yet.";
   } catch (e) { $("status").textContent = "Error: " + e.message; }
 }
 async function analyze() {
   const id = $("ds").value; if (!id) return;
-  $("go").disabled = true; $("status").textContent = "Analyzing…";
+  $("go").disabled = true; $("status").innerHTML = '<span class="spin"></span>Analyzing…';
   try {
     const r = await api(`/api/datasets/${encodeURIComponent(id)}/analyze`, {persona: $("persona").value});
-    $("out").hidden = false;
+    $("out").hidden = false; $("welcome").hidden = true;
     $("summary").innerHTML = md(r.summary);
     $("src").textContent = "Computed in this container from the data and the trained models.";
-    $("score").textContent = Math.round(r.quality_score) + "/100";
+    $("score").innerHTML = Math.round(r.quality_score) + "<span class='grade'>/ 100 · " +
+      (r.quality_score >= 80 ? "good" : r.quality_score >= 60 ? "fair" : "poor") + "</span>";
     $("score").style.color = r.quality_score >= 80 ? "var(--ok)" : r.quality_score >= 60 ? "var(--warn)" : "var(--crit)";
-    $("issues").innerHTML = r.quality_issues.map(i => `<div class="issue"><span class="sev ${i.severity}">${i.severity}</span>${esc(i.message)}</div>`).join("") || "<p class='muted'>No issues found.</p>";
-    $("insights").innerHTML = r.insights.map(i => `<div class="insight"><b>${esc(i.title)}<span class="tag">${esc(i.kind)}</span></b>${esc(i.detail)}</div>`).join("") || "<p class='muted'>No notable patterns.</p>";
+    $("issues").innerHTML = r.quality_issues.map(i => `<div class="issue"><span class="sev ${i.severity}">${SEV[i.severity] || i.severity}</span>${esc(i.message)}</div>`).join("") || "<p class='muted'>No issues found.</p>";
+    $("insights").innerHTML = r.insights.map(i => `<div class="insight"><b>${esc(i.title)}<span class="tag">${esc(KIND[i.kind] || i.kind.replace(/_/g, " "))}</span></b>${esc(i.detail)}</div>`).join("") || "<p class='muted'>No notable patterns.</p>";
     $("norm").innerHTML = r.normalization.map(s => `<div class="issue"><b>${esc(s.column)}</b>: ${esc(s.detail)}</div>`).join("") || "<p class='muted'>Nothing to clean.</p>";
     $("dl").href = `/api/datasets/${encodeURIComponent(id)}/normalized.csv`;
-    table($("profile"), r.profile.map(p => ({field:p.label, type:p.semantic_type, unit:p.unit||"", "missing %":p.missing_pct, distinct:p.unique,
+    table($("profile"), r.profile.map(p => ({field:p.label, "what it is":TYPE[p.semantic_type] || p.semantic_type, unit:p.unit||"",
+      "missing %":p.missing_pct, "different values":p.unique,
       summary: p.stats.mean!==undefined ? `avg ${p.stats.mean} (${p.stats.min} – ${p.stats.max})` : p.stats.min ? `${p.stats.min} → ${p.stats.max}` : p.stats.top ? Object.keys(p.stats.top).slice(0,4).join(", ") : "",
       examples:(p.examples||[]).join(", ")})));
-    table($("anoms"), r.anomalies.slice(0, 25));
+    table($("anoms"), r.anomalies.slice(0, 25).map(a => {
+      const o = {"why unusual": (a._drivers || []).join(", ")};
+      for (const [k, v] of Object.entries(a)) if (!k.startsWith("_")) o[k] = v;
+      return o;
+    }));
     $("status").textContent = `${r.rows.toLocaleString()} rows · ${r.columns} fields`;
     await loadTopics(id);
+    const first = $("topics").querySelector("button"); if (first) explain(first);
   } catch (e) { $("status").textContent = "Error: " + e.message; }
   $("go").disabled = false;
 }
@@ -162,7 +226,7 @@ async function loadTopics(id) {
 async function explain(btn) {
   const btns = $("topics").querySelectorAll("button");
   btns.forEach(b => { b.disabled = true; b.classList.toggle("on", b === btn); });
-  $("answer").textContent = "Working it out…"; $("charts").innerHTML = "";
+  $("answer").innerHTML = '<span class="spin"></span>Working it out…'; $("charts").innerHTML = "";
   try {
     const r = await api(`/api/datasets/${encodeURIComponent($("ds").value)}/explain`, {topic:btn.dataset.t, persona:$("persona").value});
     $("answer").innerHTML = md(r.answer);
@@ -270,6 +334,7 @@ function svgMap(el, layers, radius) { // offline fallback: plain scatter of long
     `</svg><div class="note">Map tiles could not load (offline); points are drawn by longitude and latitude.</div>`;
 }
 $("go").onclick = analyze;
+$("persona").onchange = () => { if (!$("out").hidden) analyze(); };
 $("home").onclick = e => { e.preventDefault(); location.reload(); };
 load();
 </script>

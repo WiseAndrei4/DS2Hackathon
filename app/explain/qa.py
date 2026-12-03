@@ -20,6 +20,13 @@ import pandas as pd
 from app.analysis.insights import fmt
 from app.models import AskResponse, Report
 
+METHOD_WORDS = {"xgboost": "model forecast", "persistence": "no change (no usable model yet)",
+                "heuristic": "rule of thumb (no trained model yet)"}
+
+
+def method_words(method: str) -> str:
+    return METHOD_WORDS.get(method, method)
+
 MIN_CONFIDENCE = 0.22
 
 EXAMPLES: dict[str, list[str]] = {
@@ -296,7 +303,7 @@ class QA:
             return f"No {title} to suggest yet. " + " ".join(p.notes)
         text = "\n".join(f"- **{r.title}.** {r.detail}" for r in rs)
         if p.site_model and "new_bike_station" in kinds:
-            text += f"\n\n_Model: {p.site_model.method}; {p.site_model.note}._"
+            text += f"\n\n_Site ranking: {method_words(p.site_model.method)}; {p.site_model.note}._"
         return text
 
     def _plan_bike_stations(self, q, ds, rep, calls):
@@ -325,12 +332,14 @@ class QA:
             when = next((m.trained_at for m in fc.models if m.trained_at), None)
             parts.append(f"**{fc.target.capitalize()}** ({fc.history_snapshots} snapshots, {fc.history_hours} h of history; "
                          + (f"model trained {when[:16].replace('T', ' ')} UTC" if when else "no trained model yet") + "):\n"
-                         + "\n".join(f"- {m.horizon_min} min ahead: {m.method}"
+                         + "\n".join(f"- {m.horizon_min} min ahead: {method_words(m.method)}"
                                      + (f", typical error {fmt(m.mae)} {m.unit}" if m.mae is not None else "")
                                      + (f". {m.note}" if m.note else "") for m in fc.models))
-        return ("Forecasts use XGBoost (gradient-boosted trees) trained with `scripts/train.py` on recorded snapshots. "
-                "Each model is checked on the most recent 20% of the history it did not train on, against "
-                "simply assuming no change; it is only used when it beats that.\n\n" + "\n\n".join(parts))
+        return ("Forecasts come from a machine-learning model (gradient-boosted decision trees) trained on the "
+                "snapshots recorded so far. It looks at how each value moved over the last hour, the time of day "
+                "and week, and what kind of place it is. Each model is checked on the most recent 20% of the history "
+                "it did not train on, against simply assuming no change, and that comparison is shown below.\n\n"
+                + "\n\n".join(parts))
 
     def _quality(self, q, ds, rep, calls):
         issues = [i for i in rep.quality_issues if i.severity != "info"] or rep.quality_issues
@@ -347,10 +356,10 @@ class QA:
             return ""
         if m.method == "xgboost":
             if m.mae is None or m.skill is None:
-                return f"_XGBoost forecast at {h} min; the history is still too short to measure its error._"
+                return f"_Model forecast at {h} min; the history is still too short to measure its error._"
             vs = (f"{100 * m.skill:.0f}% better than assuming no change" if m.skill > 0
                   else f"assuming no change scored {fmt(m.baseline_mae)} on the same short history")
-            return f"_XGBoost forecast, typical error ±{fmt(m.mae)} {m.unit} at {h} min ({vs})._"
+            return f"_Model forecast, typical error ±{fmt(m.mae)} {m.unit} at {h} min ({vs})._"
         return f"_No usable model for {h} min ({m.note}); this assumes no change._"
 
     def _forecast_answer(self, feed, q, calls, word):

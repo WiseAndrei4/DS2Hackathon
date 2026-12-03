@@ -30,7 +30,7 @@ from app.models import Forecast, Insight, ModelCard, Plan, Prediction, Recommend
 
 log = logging.getLogger(__name__)
 RETRAIN_MIN = 30
-NO_MODEL = "no trained model yet: run `python scripts/train.py`"
+NO_MODEL = "no trained model yet (train it with ./run.sh or scripts/train.py)"
 FEEDS = ("bikes", "parking", "vehicles")
 
 SPECS = {
@@ -264,13 +264,13 @@ class MobilityML:
         step = max(self.s.poll_interval_s, 60) / 60
         if trained:
             title = f"Forecast model is trained but not used yet ({snaps} snapshots, {hours:.1f} h recorded)"
-            how = "Retrain it with `python scripts/train.py` as more history is recorded"
+            how = "Retrain it as more history is recorded"
         elif self.s.ml_auto_train:
             title = f"Forecast model is still learning ({snaps} snapshots, {hours:.1f} h)"
-            how = "The XGBoost forecast trains itself once a few hours of snapshots exist"
+            how = "The model forecast trains itself once a few hours of snapshots exist"
         else:
             title = f"No trained forecast model yet ({snaps} snapshots, {hours:.1f} h recorded)"
-            how = "Train the XGBoost forecast with `python scripts/train.py` once a few hours of snapshots exist"
+            how = "Train the model forecast (./run.sh) once some history is recorded"
         return Insight(kind="forecast", score=0.75, columns=[], title=title,
                        detail=f"{how} (one snapshot every {step:g} min); it learns daily patterns after a few days. "
                               "Until then forecasts assume no change.")
@@ -286,13 +286,13 @@ class MobilityML:
         else:
             drivers = f" Driven mostly by {', '.join(card.top_features[:3])}." if card.top_features else ""
             if card.skill is None:
-                title = "XGBoost forecast in use (error not measured yet)"
+                title = "Model forecast in use (error not measured yet)"
                 detail = (f"Trained on {card.train_rows} examples from {res.history_hours} h of history, too little "
                           "to also keep a test period." + drivers)
             else:
                 better = card.skill >= fc.MIN_SKILL
-                title = (f"XGBoost forecast: {card.skill * 100:.0f}% more accurate than 'no change' at 30 min" if better
-                         else "XGBoost forecast in use; on this short history it is not yet better than 'no change'")
+                title = (f"Model forecast: {card.skill * 100:.0f}% more accurate than 'no change' at 30 min" if better
+                         else "Model forecast in use; on this short history it is not yet better than 'no change'")
                 detail = (f"Typical error {fmt(card.mae)} {res.unit} (vs {fmt(card.baseline_mae)} assuming no change), "
                           f"checked on the most recent {card.test_rows} cases it had not seen." + drivers)
             out.append(Insight(kind="forecast", score=0.8, columns=[], title=title, detail=detail))
@@ -459,7 +459,7 @@ class MobilityML:
                         map_url=osm_link(p.latitude, p.longitude) if p.latitude else None,
                         title=f"Rebalance {p.name}: {p.flag}",
                         detail=f"{fmt(p.now)} bikes now, {fmt(p.forecast.get('+60'))} expected in an hour "
-                               f"({'XGBoost' if any(m.method == 'xgboost' for m in f.models) else 'no-change'} forecast)."))
+                               f"({'model' if any(m.method == 'xgboost' for m in f.models) else 'no-change'} forecast)."))
             except Exception:
                 log.exception("bike forecast for rebalancing failed")
 

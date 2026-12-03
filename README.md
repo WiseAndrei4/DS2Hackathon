@@ -1,123 +1,287 @@
 # DS2 Insight Agent
 
-An agent for the DS2 hackathon. It reads the three Cluj-Napoca mobility feeds (public transport vehicles, bike-sharing stations, car parks), cleans them, forecasts how they change with XGBoost, and recommends where new bike stations, bus/bike lanes and public transport stops should go. Everything runs in the container; there is no external AI service. It covers all four hackathon themes:
+**Cluj-Napoca mobility data, cleaned, forecast and explained.**
+
+An agent for the DS2 hackathon. It reads Cluj-Napoca's live public transport, bike-sharing and car-park feeds through the DS2 data space. It checks and cleans the data, forecasts the next hour with models trained on the recorded history, and suggests where the city should add bike stations, bus or bike lanes and new stops. Everything is explained in plain words, with charts and maps. It all runs inside one container, with no external AI service.
+
+![Home screen](docs/home.png)
+
+This README is a tutorial: it covers running the agent locally, training it on recorded data, and packaging it for the DS2 Marketplace. The motivation and results are in [WRITEUP.md](WRITEUP.md).
+
+---
+
+## Contents
+
+1. [Requirements](#1-requirements)
+2. [Code and tokens](#2-code-and-tokens)
+3. [Run everything with one command](#3-run-everything-with-one-command)
+4. [Tour the app](#4-tour-the-app)
+5. [Record more history and retrain](#5-record-more-history-and-retrain)
+6. [Ship it to the DS2 Marketplace](#6-ship-it-to-the-ds2-marketplace)
+7. [Use other data](#7-use-other-data)
+8. [How it works](#8-how-it-works)
+9. [Reference](#9-reference): settings, API, project layout
+10. [Troubleshooting](#10-troubleshooting)
+
+---
+
+## 1. Requirements
+
+- **Python 3.11 or newer** (`python3 --version`)
+- **docker or podman**, only to build the Marketplace image (step 4 of `run.sh`; it is skipped with a warning otherwise)
+- **The three data plane tokens** for the Cluj datasets (vehicles, bikes, parking). They are listed in the DS2 catalog under each dataset's *API Access Details*.
+- An internet connection: the feeds are live, and the maps load OpenStreetMap tiles.
+
+## 2. Code and tokens
+
+```bash
+git clone <this repository> ds2insight && cd ds2insight
+cp .env.example .env
+```
+
+Open `.env` and fill in:
+
+```ini
+DATA_SOURCE=endpoints
+DATAPLANE_URL=https://ds2dataplane.idt.transilvaniait.ro/api/public
+VEHICLES_TOKEN=...
+BIKES_TOKEN=...
+PARKING_TOKEN=...
+CACHE_DIR=data/cache        # where recorded history is kept (survives reboots)
+```
+
+`.env` is ignored by git, so the tokens never get committed.
+
+## 3. Run everything with one command
+
+```bash
+./run.sh
+```
+
+It runs five steps and prints a header for each:
+
+| Step | What happens | Output |
+|---|---|---|
+| **1. install** | Creates `.venv` and installs `requirements.txt` | `installed into .venv` |
+| **2. collect** | Records one snapshot of each feed into `data/cache/history/` | one line per feed with its snapshot count |
+| **3. train** | Fits the forecast models and the bike-station site model on the recorded history and saves them in `models/` | each horizon's error next to "no change" |
+| **4. package** | Builds `dist/ds2insightagent.tar` (container image) and `dist/ds2insight.zip` (Helm chart with the tokens) | `image: …` and `chart: …` |
+| **5. serve** | Starts the web app | `serve on http://127.0.0.1:8080` |
+
+Open **http://127.0.0.1:8080**. Stop the app with `Ctrl+C`.
+
+Useful variations:
+
+```bash
+./run.sh --no-install --no-train --no-package   # just start the app
+./run.sh --collect 60                           # record the feeds for 60 min, then train
+./run.sh --no-package                           # skip the slow image build
+./run.sh --no-serve                             # build and package, don't start the app
+./run.sh --port 9000
+./run.sh --help
+```
+
+> **First run with no history?** That's fine. Training reports what it can't fit yet and the app uses "no change" forecasts until there is enough data. While it runs, the app records a snapshot of every feed every 5 minutes, so history builds up on its own.
+
+## 4. Tour the app
+
+**Pick a dataset.** Click a card on the home screen, or use the *Dataset* menu and press *Analyze*. Each feed comes in two forms:
+
+| Dataset | What it is |
+|---|---|
+| Public transport vehicles (live) | GPS of every bus, trolleybus and tram right now (~420) |
+| Public transport traffic by area (history) | vehicles and speed per ~1 km area, over the recorded snapshots |
+| Bike-sharing stations (live / history) | bikes and free docks at each of ~40 stations |
+| Car parks (live / history) | free spaces, occupancy and cars in/out at each car park |
+
+**Choose who it's for.** *Explain for* changes which findings the summary puts first:
+- *Anyone*: the general picture
+- *Commuter*: where to go and what to expect
+- *City officer*: forecasts, maintenance, accessibility, trends
+- *Data engineer*: data quality, anomalies, correlations
+
+**Read the page, top to bottom:**
+
+- **What this data says**: a short summary of the key findings.
+- **Data quality**: a 0–100 score and every problem found (missing values, duplicates, impossible values, stale data).
+- **Explain this data**: one button per explanation, each with charts. The first opens by itself.
+
+  | Button | Contents |
+  |---|---|
+  | What is this data? | what it records, where it comes from, the time span; field types, records over time, a map |
+  | Every field explained | each field in plain words; missing values, value distributions, most common values |
+  | How reliable is it? | how the score is computed, every problem, what was cleaned |
+  | Everything that stands out | every finding, grouped by type |
+  | Unusual records | why each one is unusual; how far from normal, on a map |
+  | What is happening right now | car-park occupancy, bikes and docks per station, busiest lines and areas, slowest areas, live maps |
+  | What happens in the next hour | the forecast for 15/30/60 min, biggest rises and drops, and how far to trust it |
+  | What the city could build or change | a map of suggested bike stations, bus/bike lanes, new stops and mobility hubs over what exists today, plus a speed map |
+  | How the forecasts work | each model's error compared with "no change", and what it looks at most |
+
+- **Findings**, **Cleaning applied** (with a download of the cleaned data as CSV), **Fields in this dataset** and **Unusual records** sit below.
+
+Click **DS2 Insight Agent** in the top-left corner to go back to the home screen.
+
+![A forecast explanation](docs/forecast.png)
+
+## 5. Record more history and retrain
+
+The forecasts learn from snapshots the agent records (one every `POLL_INTERVAL_S`, default 5 min). More history means better models: a few hours to beat "no change", a few days to learn the daily rhythm.
+
+```bash
+./run.sh --no-install --no-package --collect 120   # record for 2 hours, train, serve
+# or, step by step:
+.venv/bin/python scripts/collect.py                 # record until Ctrl+C
+.venv/bin/python scripts/train.py                   # fit and save the models
+```
+
+A running app picks up newly trained models on its next request; no restart needed.
+
+**How the models are judged.** Each forecast horizon is trained on the older 80% of the history and scored on the newest 20%, against simply assuming nothing changes. The score is always shown in the app ("How the forecasts work", and in the findings).
+
+**Working with a short history.** With only an hour or two of data, two settings matter:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ML_USE_MODEL` | `always` | Use the trained model even if, on this short history, it isn't yet better than "no change". `when_better` uses it only when it beats "no change". |
+| `ML_MIN_ROWS` | `30` | Fewest examples needed to fit a horizon. A horizon with fewer falls back to "no change" and says why. |
+
+Back up `data/cache/history/`: it is the training data.
+
+## 6. Ship it to the DS2 Marketplace
+
+```bash
+./run.sh --no-serve
+```
+
+This writes the two files the Marketplace expects:
+
+- `dist/ds2insightagent.tar`: the container image (`docker save` format, linux/amd64). It includes the models in `models/`, so train first.
+- `dist/ds2insight.zip`: the Helm chart from `chart/ds2insight/`, with the data plane tokens filled in from `.env`. The chart in git keeps them empty.
+
+Upload both, then ask the organisers to deploy. The agent is then reachable at `https://ds2insightagent.hackathon.ds2.icelab.cloud`.
+
+Before uploading:
+- Compare `chart/ds2insight/templates/ds2insightagent.yaml` with the organisers' `chart/hackathonmodule` template. It uses `ds2modulebase4`; if theirs uses another base chart, change only `spec.chart`.
+- To release a new version, bump `appVersion` in `Chart.yaml` and `image.tag` in the template together.
+
+In the deployed container, `POST /api/ml/train` retrains on the history the container recorded itself. `ML_AUTO_TRAIN=true` makes it retrain every 30 minutes.
+
+## 7. Use other data
+
+**Through a DS2 connector** (contract agreements instead of direct data plane access):
+
+1. Set `DATA_SOURCE=connector` and `CONNECTOR_MANAGEMENT_URL` (in-cluster: `http://ds2controlplane.<ns>:8081/api/management`).
+2. Set `CONNECTOR_API_KEY` if the management API needs a token.
+3. Open `GET /api/connector/agreements` to see the raw agreements; each one is listed as a dataset.
+4. If transfers fail because the provider address is unknown, set `PROVIDER_DSP_URL`.
+
+The agent recognises the Cluj feeds by their columns, so the same cleaning, forecasts and explanations apply whichever way the data arrives. The EDC Management API v3 paths are all in `app/connector/edc_client.py`.
+
+**Local files.** `DATA_SOURCE=local` reads the files in `samples/` (CSV, JSON, GeoJSON, Excel, Parquet, XML). The files there are **synthetic**, made by `scripts/make_samples.py` to mimic messy real exports; they are not DS2 pilot data. Live-feed explanations (right now, forecast, planning) need the Cluj feeds.
+
+## 8. How it works
+
+```
+DS2 data plane / EDC connector          this container
+──────────────────────────────          ───────────────────────────────────────────────────────────
+vehicles, bikes, parking  ──► bytes ──► ingest      bytes → table (CSV/JSON/GeoJSON/XLSX/Parquet/XML)
+                                        normalize   types, units, decimal commas, "N/A"/-999, dates
+                                        domain      recognise the feed, plain-English names, derived fields
+                                        quality     checks → 0–100 score
+                                        insights    unusual records, trends, daily patterns, links between values
+                                        ml          forecasts (15/30/60 min) and planning suggestions
+                                        explain     summary per audience, explanation topics, charts
+recorder (every 5 min) ──► data/cache/history/*.jsonl ──► scripts/train.py ──► models/*.joblib
+```
+
+| Model | Predicts | From |
+|---|---|---|
+| Forecast (gradient-boosted trees, one per horizon per feed) | bikes at each station, free spaces at each car park, bus speed in each ~1 km area, 15/30/60 min ahead | recent changes, time of day and week, the place itself, cars in/out |
+| Bike-station site model (gradient-boosted trees) | how much a new station would be used | public transport nearby, car-park pressure, nearby stations, distance to centre |
+| Lane corridors (rule) | areas where many vehicles on many lines are persistently slow | traffic history |
+| Transit gaps (rule) | busy places with little public transport nearby | demand vs. supply |
+| Mobility hubs, rebalancing | car parks that are often full; stations about to run empty/full | parking history, bike forecast |
+| Unusual records (isolation forest) | records far from all the others | any numeric data |
+
+The four hackathon themes map onto this code:
 
 | Theme | Where |
 |---|---|
-| Data retrieval | `app/connector/edc_client.py`, `app/sources/connector_source.py`: agreements → transfer → EDR → data plane |
-| Data normalization | `app/analysis/normalize.py`: units from column names, decimal commas, `N/A`/`-999`, day-first dates, category spelling. Cleaned data is at `GET /api/datasets/{id}/normalized.csv` |
-| Data quality checks | `app/analysis/quality.py`: missing values, duplicates, plausible physical ranges, future dates, time gaps. Gives a 0–100 score |
-| Data addition (meaning) | `app/ml/` (XGBoost forecasts and planning models), `app/analysis/insights.py` (anomalies, trends, seasonality), `app/explain/` (local summaries and Q&A) |
+| Data retrieval | `app/connector/`, `app/sources/` |
+| Data normalization | `app/analysis/normalize.py`, `app/analysis/domain.py`; cleaned data at `/api/datasets/{id}/normalized.csv` |
+| Data quality checks | `app/analysis/quality.py` |
+| Data addition (meaning) | `app/ml/`, `app/analysis/insights.py`, `app/explain/` |
 
-## Data: Cluj-Napoca mobility (Romania pilot)
+## 9. Reference
 
-`DATA_SOURCE=endpoints` reads the three datasets our connector acquired, straight from the provider data plane (`Authorization: <token>`, one token per dataset):
+### Settings (`.env`)
 
-| Dataset id | What | Agent adds |
+| Variable | Default | |
 |---|---|---|
-| `vehicles` | live GPS of buses, trolleybuses, trams (~420) | mode names, minutes since last report, moving/stopped/offline, in service, accessibility share, busiest routes |
-| `bikes`, `bikes@history` | bike-sharing stations (~40) | English fields, fill %, empty/full/offline stations, docks out of service |
-| `parking`, `parking@history` | car parks (~9) | occupancy %, net inflow, minutes until full, full/almost full, best options, special zones |
+| `DATA_SOURCE` | `endpoints` | `endpoints` (Cluj feeds), `connector` (EDC), `local` (files in `samples/`) |
+| `DATAPLANE_URL`, `VEHICLES_TOKEN`, `BIKES_TOKEN`, `PARKING_TOKEN` | | data plane access for `endpoints` |
+| `POLL_INTERVAL_S` | `300` | seconds between recorded snapshots; `0` = don't record |
+| `CACHE_DIR` | `/tmp/ds2insight-cache` | recorded history; set `data/cache` to keep it |
+| `MODEL_DIR` | `models` | where trained models are saved and loaded |
+| `ML_USE_MODEL` | `always` | `always` or `when_better` (see step 5) |
+| `ML_MIN_ROWS` | `30` | fewest examples to fit a forecast horizon |
+| `ML_AUTO_TRAIN` | `false` | `true` = the server retrains by itself every 30 min |
+| `CONNECTOR_MANAGEMENT_URL`, `CONNECTOR_API_KEY`, `PROVIDER_DSP_URL`, `PROVIDER_ID` | | connector mode |
 
-Live feeds are snapshots, so trend/seasonality are skipped there. For time-series ML, the agent records a snapshot every `POLL_INTERVAL_S` (default 5 min, kept 7 days in `/data/cache/history`). The `@history` datasets then show daily patterns, trends and anomalies over time.
-
-The domain layer (`app/analysis/domain.py`) recognises a feed by its columns, so the same logic applies if the data comes through the EDC connector instead.
-
-## How it works
-
-```
-DS2 connector (EDC)            this container
-───────────────────            ─────────────────────────────────────────────────────────
-contract agreements ──► list   ingest.py      bytes → DataFrame (CSV/JSON/JSON-LD/GeoJSON/XLSX/Parquet/XML)
-transfer (HttpData-PULL) ──►   normalize.py   repair types, units, nulls, dates
-EDR (endpoint + token) ──►     profiler.py    semantic types (timestamp, geo, categorical…)
-provider data plane ──► bytes  quality.py     checks + score
-                               insights.py    IsolationForest anomalies, trends, seasonality,
-                                              Spearman correlations, segment differences
-                               ml/forecast.py XGBoost: bikes / free spaces / bus speed in 15-30-60 min
-                               ml/planning.py XGBoost site model + rules: where to build what
-                               narrator.py    rule-based summary for a persona
-                               qa.py          TF-IDF intent classifier -> answer computed from data + models
-```
-
-**AI/ML approach** (all local: XGBoost + scikit-learn, no LLM)
-
-| Model | Predicts | Learns from | Checked against |
-|---|---|---|---|
-| Forecast, one XGBoost regressor per horizon (15/30/60 min) per feed | change in bikes at each station, free spaces at each car park, public transport speed in each ~1 km area | lags (last 15/30/60 min), time of day and week (cyclic), series id, capacity, distance to centre, car flows in/out | "no change" on the most recent 20% of the history (time-ordered holdout); only used where it beats it |
-| Bike station site model (XGBoost) | bikes taken + returned per hour at a place | public transport vehicles/routes/speed nearby, car park pressure, nearby stations, distance to centre | 5-fold CV on existing stations (R², Spearman rank correlation) |
-| Lane corridors | areas where many vehicles on many routes are persistently slow → bus priority / protected bike lane | traffic history | — (transparent rule) |
-| Public transport gaps | busy bike stations / car parks with few buses or trams nearby → new stop or route extension | measured demand vs. transit supply percentiles | — (transparent rule) |
-| Mobility hubs, rebalancing | car parks often full; stations the forecast says will run empty/full | parking history; bike forecast | — |
-
-Unsupervised analysis on any dataset: Isolation Forest anomalies, trend tests, seasonality, correlations. Questions are answered by a small TF-IDF + logistic-regression intent classifier (English and Romanian); the numbers in an answer come from the data and the models.
-
-### Training (you run it; the server never fits on its own)
-
-```bash
-python scripts/collect.py              # record a snapshot of each feed every 5 min (or let the server do it)
-python scripts/train.py                # fit every model on the recorded history -> models/*.joblib
-python scripts/train.py --feeds parking --no-sites
-```
-
-History is in `<CACHE_DIR>/history/<feed>.jsonl` (one snapshot per line). Forecasts need a few hours of history to beat "no change" and a few days to learn daily patterns; the site model needs at least 1 h of bike history and 12 stations. `train.py` prints each model's error vs. the baseline. A running server reloads changed model files on its next request. Without a model file, forecasts assume "no change" and new stations are ranked by a heuristic; the model cards say so.
-
-**Short history.** With `ML_USE_MODEL=always` (the default), a horizon is fitted from 30 examples (`ML_MIN_ROWS`), and the XGBoost model is used even when, on the held-out recent data, it does not beat "no change". The model card and the findings still show its error next to the baseline, so nothing is overstated. `ML_USE_MODEL=when_better` keeps a model only when it beats "no change". History is kept in `CACHE_DIR` (`data/cache` in `.env.example`); the default `/tmp/ds2insight-cache` is cleared on reboot.
-
-In a deployed container, `POST /api/ml/train` does the same on the history the container recorded. `ML_AUTO_TRAIN=true` makes the server retrain every 30 min instead (off by default).
-
-## Run locally: one command
-
-```bash
-./run.sh            # install -> record the feeds -> train -> package .tar/.zip -> serve on http://127.0.0.1:8080
-```
-
-| Step | What it does | Skip / change with |
-|---|---|---|
-| 1. install | creates `.venv`, installs `requirements.txt`; creates `.env` from `.env.example` if missing | `--no-install` |
-| 2. collect | records one snapshot of each feed (`scripts/collect.py --once`); the running app keeps recording | `--collect 60` records for 60 min first |
-| 3. train | `scripts/train.py`: fits every model on the recorded history -> `models/*.joblib` | `--no-train` |
-| 4. package | `dist/ds2insightagent.tar` (container image, docker or podman) and `dist/ds2insight.zip` (Helm chart, tokens from `.env`) | `--no-package` |
-| 5. serve | `uvicorn app.main:app` on port 8080 | `--port 9000`, `--no-serve` |
-
-`./run.sh --no-install --no-train --no-package` just starts the app. Tests: `.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest`.
-
-The files in `samples/` are **synthetic**, generated by `scripts/make_samples.py`. They copy the messiness of real exports so the pipeline can be built now. They are not DS2 pilot data.
-
-## Switching to the real pilot datasets
-
-1. Set `DATA_SOURCE=connector` and `CONNECTOR_MANAGEMENT_URL` (in-cluster: `http://ds2controlplane.<ns>:8081/api/management`; the v21 chart's management API is on port 8081, path `/api/management`).
-2. Set `CONNECTOR_API_KEY` if the management API needs a token. The v21 chart sets `WEB_HTTP_MANAGEMENT_AUTH_TYPE=tokenbased`, but the DS2 guide says the API is currently unsecured.
-3. `GET /api/connector/agreements` shows the raw agreements. Each agreement is listed as a dataset.
-4. If transfers fail because the provider address is unknown, set `PROVIDER_DSP_URL`.
-
-The endpoint paths follow EDC Management API v3 (`/v3/contractagreements/request`, `/v3/transferprocesses`, `/v3/edrs/{id}/dataaddress`). The DS2 docs list the connector swagger as "TBD". If the deployed connector differs, every path is in `edc_client.py`. `tests/test_connector.py` runs the whole flow against a fake EDC.
-
-## Package and ship (hackathon Marketplace)
-
-`./run.sh` builds both files (step 4); `./run.sh --no-serve` stops after packaging.
-
-It builds `ds2insightagent:<appVersion>` for linux/amd64, exports it with `save`, and zips `chart/ds2insight/` with the data plane tokens taken from `.env`. The chart in git keeps them empty. The image includes whatever is in `models/`, which is why training runs before packaging. Upload both files to the DS2 Module Marketplace, then ask the organisers to deploy. URL: `https://ds2insightagent.hackathon.ds2.icelab.cloud`.
-
-Chart: `app.port` 8080 (container), `service.port` 8080, `image.name`/`tag` = `ds2insightagent`/`1.1.0` (bump `appVersion` in `Chart.yaml` and `image.tag` in the template together).
-
-**Before uploading:** compare `chart/ds2insight/templates/ds2insightagent.yaml` with the organisers' `chart/hackathonmodule` template. It uses `ds2modulebase4`; if the template uses another base chart, change only `spec.chart` and keep `values`. The base chart pulls the image as `<registry>/ds2-eu/mkt-ds2insight/ds2insightagent:<tag>` (`module.name` = `ds2insight`).
-
-## API
+### API
 
 | Method | Path | |
 |---|---|---|
-| GET | `/` | Web UI |
-| GET | `/health` | Status, data source, feeds with ML |
-| GET | `/api/datasets` | Datasets (local files or connector agreements) |
+| GET | `/` | Web app |
+| GET | `/health` | Status, data source, feeds with forecasts |
+| GET | `/api/datasets` | Datasets |
 | POST | `/api/datasets/{id}/analyze` | `{"persona": "general\|commuter\|city_officer\|data_engineer"}` → full report |
-| GET | `/api/datasets/{id}/topics` | explanations available for this dataset (the "Explain…" buttons) |
-| POST | `/api/datasets/{id}/explain` | `{"topic": "overview\|fields\|quality\|findings\|anomalies\|now\|forecast\|planning\|models", "persona": "..."}` → thorough plain-language explanation |
-| POST | `/api/datasets/{id}/ask` | `{"question": "...", "persona": "..."}` → answer computed locally (not used by the UI) |
+| GET | `/api/datasets/{id}/topics` | Explanations available for this dataset |
+| POST | `/api/datasets/{id}/explain` | `{"topic": "overview\|fields\|quality\|findings\|anomalies\|now\|forecast\|planning\|models"}` → text + chart specs |
+| POST | `/api/datasets/{id}/ask` | `{"question": "..."}` → answer from a local intent classifier (not used by the UI) |
 | GET | `/api/forecast/{vehicles\|bikes\|parking}` | 15/30/60 min forecasts + model cards |
-| GET | `/api/plan` | New bike stations, lanes, public transport gaps, mobility hubs, rebalancing |
-| GET | `/api/ml/status` | History per feed, when each model was trained |
-| POST | `/api/ml/train?feeds=...&sites=true` | Fit and save the models (explicit) |
+| GET | `/api/plan` | Suggested bike stations, lanes, transit gaps, mobility hubs, rebalancing |
+| GET | `/api/ml/status` | Recorded history and model status per feed |
+| POST | `/api/ml/train?feeds=...&sites=true` | Train and save the models |
 | GET | `/api/datasets/{id}/normalized.csv` | Cleaned data |
 | POST | `/api/datasets/{id}/refresh` | Drop caches / re-run the transfer |
 | GET | `/api/connector/agreements` | Raw agreements (connector mode) |
+
+Interactive API docs: http://127.0.0.1:8080/docs
+
+### Project layout
+
+```
+run.sh                  one command: install, collect, train, package, serve
+app/main.py             HTTP API and web app
+app/static/index.html   the web app (charts and maps drawn in the browser)
+app/sources/            where data comes from: Cluj endpoints, EDC connector, local files
+app/analysis/           cleaning, feed recognition, quality checks, findings
+app/ml/                 forecasts, planning, model storage
+app/explain/            summaries, explanation topics, chart specs
+scripts/collect.py      record snapshots without the web app
+scripts/train.py        train and save the models
+chart/ds2insight/       Helm chart for the Marketplace
+models/                 trained models (baked into the image)
+data/cache/history/     recorded snapshots (the training data)
+tests/                  pytest suite
+```
+
+### Tests
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest
+```
+
+## 10. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `could not record the feeds (tokens in .env?)` | Set `DATA_SOURCE=endpoints` and the three tokens in `.env`. |
+| The forecast stays flat | Open *How the forecasts work*: it says per horizon why there is no model (too few examples, or `ML_USE_MODEL=when_better` and it didn't beat "no change"). Record more history and run `scripts/train.py`. |
+| History disappeared after a reboot | It was in `/tmp`. Set `CACHE_DIR=data/cache` in `.env`. |
+| Maps are grey or show plain dots | Map tiles need internet access; offline, the app draws the points without a background map. |
+| `no docker or podman` | Install one of them, or use `--no-package`; the app runs without it. |
+| Port 8080 is taken | `./run.sh --no-install --no-train --no-package --port 9000` |

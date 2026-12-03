@@ -19,6 +19,12 @@ import pandas as pd
 
 from app.models import Report
 
+METHOD_WORDS = {"xgboost": "model forecast", "persistence": "no change", "heuristic": "rule of thumb"}
+
+
+def method_words(m: str) -> str:
+    return METHOD_WORDS.get(m, m)
+
 log = logging.getLogger(__name__)
 
 MAX_POINTS = 600
@@ -87,8 +93,10 @@ class Charts:
     # ------------------------------------------------------------------ any dataset
     def _overview(self, r, feed, ds):
         out = []
+        from app.explain.topics import TYPE_WORDS
         types = Counter(p.semantic_type for p in r.profile)
-        out.append(bar("Kinds of fields", [{"label": k, "value": v} for k, v in types.most_common()], "fields"))
+        out.append(bar("Kinds of fields", [{"label": TYPE_WORDS.get(k, k).split(" (")[0].capitalize(), "value": v}
+                                           for k, v in types.most_common()], "fields"))
         df = self._df(ds)
         ts = next((p.name for p in r.profile if p.semantic_type == "timestamp"), None)
         if ts and ts in df and not r.dataset.extra.get("live_snapshot"):
@@ -326,7 +334,7 @@ class Charts:
         if cards:
             items = []
             for m in cards:
-                items.append({"label": f"+{m.horizon_min} min · model", "value": _r(m.mae, 2), "note": m.method})
+                items.append({"label": f"+{m.horizon_min} min · model", "value": _r(m.mae, 2), "note": method_words(m.method)})
                 if m.baseline_mae is not None:
                     items.append({"label": f"+{m.horizon_min} min · no change", "value": _r(m.baseline_mae, 2)})
             out.append(bar(f"Typical error, lower is better ({f.target})", items, f.unit))

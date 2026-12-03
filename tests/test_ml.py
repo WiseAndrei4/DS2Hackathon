@@ -113,7 +113,7 @@ def test_parking_forecast_learns_daily_pattern(env):
     assert {p.name for p in f.predictions} == {"Parking Centru", "Parcare Est"}
     for p in f.predictions:
         assert 0 <= p.forecast["+60"] <= p.capacity
-    assert any("XGBoost forecast" in i.title for i in f.insights)
+    assert any("Model forecast" in i.title for i in f.insights)
 
 
 def test_bikes_and_traffic_forecasts(env):
@@ -132,7 +132,7 @@ def test_server_never_fits_without_a_trained_model(tmp_path, monkeypatch):
     monkeypatch.setattr(fc, "train_all", lambda *a, **k: pytest.fail("the server must not fit models"))
     ml = MobilityML(s, src, p)
     f = ml.forecast("parking")
-    assert all(m.method == "persistence" and "scripts/train.py" in m.note and m.trained_at is None for m in f.models)
+    assert all(m.method == "persistence" and "no trained model yet" in m.note and m.trained_at is None for m in f.models)
     assert all(pr.forecast["+30"] == pr.now for pr in f.predictions)
     assert "No trained forecast model yet" in f.insights[0].title
     assert ml.status()["parking"]["trained_at"] is None
@@ -217,7 +217,7 @@ def test_answers_use_data_and_models(env):
     qa = QA(p, ml)
     rep = p.analyze("parking")
     a = qa.answer("will Parking Centru be full in 60 minutes?", "parking", rep)
-    assert a.source == "ml" and "Parking Centru" in a.answer and "XGBoost" in a.answer
+    assert a.source == "ml" and "Parking Centru" in a.answer and "Model forecast" in a.answer
     a = qa.answer("how many buses on line 21", "vehicles", p.analyze("vehicles"))
     assert "Line **21**" in a.answer
     a = qa.answer("where should new bike stations be built?", "bikes", p.analyze("bikes"))
