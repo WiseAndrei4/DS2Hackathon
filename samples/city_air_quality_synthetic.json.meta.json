@@ -1,0 +1,5 @@
+{
+  "title": "City air quality (synthetic)",
+  "description": "SYNTHETIC hourly PM10 and NO2 from three monitoring stations, shaped like a smart-city pilot API.",
+  "synthetic": true
+}

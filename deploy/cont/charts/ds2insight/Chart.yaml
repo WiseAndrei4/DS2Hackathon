@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ds2insight
+description: DS2 Insight Agent - turns data pulled through the DS2 connector into explanations people understand
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

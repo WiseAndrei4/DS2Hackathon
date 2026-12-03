@@ -1,0 +1,47 @@
+# One HelmRelease per module component, built on the DS2 base chart.
+# Base chart: ds2modulebase4 for the marketplace; switch to ds2modulebase3
+# for local tests, then back to 4 before publishing (CONT guide).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ds2insightagent
+  namespace: {{ .Release.Namespace }}
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: ./charts/ds2modulebase4
+      version: '1.0.0'
+      sourceRef:
+        kind: GitRepository
+        name: ds2charts
+        namespace: ds2
+  values:
+    module:
+      name: ds2insight
+    app:
+      name: ds2insightagent
+      port: 8080
+      env: true
+    image:
+      name: ds2insightagent
+      tag: "1.0.0"
+      pullPolicy: Always
+    service:
+      port: 80
+    ingress:
+      enabled: true
+    persistence:
+      enabled: true
+      storage: 2Gi
+      path: "/idt/ds2insight/ds2insightagent"
+      mountpath: "/data"
+    resourcesEnabled: true
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 2Gi
+    {{- toYaml .Values.ds2insightagent | nindent 4 }}

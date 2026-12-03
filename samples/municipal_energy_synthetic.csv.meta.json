@@ -1,0 +1,5 @@
+{
+  "title": "Public building energy use (synthetic)",
+  "description": "SYNTHETIC monthly electricity and heating use of municipal buildings.",
+  "synthetic": true
+}

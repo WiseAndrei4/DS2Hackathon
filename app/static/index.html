@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DS2 Insight Agent</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#5c667a; --line:#e3e6ec; --accent:#2f5fd0;
+          --crit:#c0392b; --warn:#b9770e; --info:#5c667a; --ok:#1e8449; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171d; --card:#1c2028; --ink:#e6e9ef; --muted:#9aa3b5; --line:#2c323d; --accent:#7ea2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; margin-right:auto; }
+  select, button, input { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button { background:var(--accent); color:#fff; border:none; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { max-width:1200px; margin:0 auto; padding:24px; display:grid; gap:16px; grid-template-columns: 2fr 1fr; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; }
+  .full { grid-column: 1 / -1; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .score { font-size:40px; font-weight:600; }
+  .issue { padding:6px 0; border-bottom:1px solid var(--line); }
+  .sev { font-size:12px; font-weight:600; text-transform:uppercase; margin-right:6px; }
+  .critical { color:var(--crit); } .warning { color:var(--warn); } .info { color:var(--info); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .scroll { overflow:auto; max-height:360px; }
+  .insight { padding:8px 0; border-bottom:1px solid var(--line); }
+  .insight b { display:block; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:10px; border:1px solid var(--line); color:var(--muted); margin-left:6px; }
+  #summary p { margin:.4em 0; }
+  .muted { color:var(--muted); }
+  .ask { display:flex; gap:8px; }
+  .ask input { flex:1; }
+  #answer { white-space:pre-wrap; margin-top:10px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>DS2 Insight Agent</h1>
+  <label>Dataset <select id="ds"></select></label>
+  <label>Explain for <select id="persona">
+    <option value="general">Anyone</option>
+    <option value="farmer">Farmer</option>
+    <option value="city_officer">City officer</option>
+    <option value="data_engineer">Data engineer</option>
+  </select></label>
+  <button id="go">Analyze</button>
+  <span id="status" class="muted"></span>
+</header>
+<main id="out" hidden>
+  <section class="card"><h2>What this data says</h2><div id="summary"></div><div id="src" class="muted"></div></section>
+  <section class="card"><h2>Data quality</h2><div class="score" id="score"></div><div id="issues"></div></section>
+  <section class="card full"><h2>Ask a question</h2>
+    <div class="ask"><input id="q" placeholder="e.g. Which week had the highest average soil moisture?"><button id="askb">Ask</button></div>
+    <div id="answer"></div></section>
+  <section class="card"><h2>Findings</h2><div id="insights"></div></section>
+  <section class="card"><h2>Cleaning applied</h2><div id="norm" class="scroll"></div>
+    <p><a id="dl" href="#">Download normalized CSV</a></p></section>
+  <section class="card full"><h2>Fields</h2><div class="scroll"><table id="profile"></table></div></section>
+  <section class="card full"><h2>Unusual records</h2><div class="scroll"><table id="anoms"></table></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function md(t) { // minimal, safe markdown: escape first, then bold/italic/bullets
+  return esc(t).split(/\n{2,}/).map(p => {
+    const lines = p.split("\n");
+    const fmt = s => s.replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/(^|\W)_(.+?)_(\W|$)/g,"$1<i>$2</i>$3");
+    if (lines.every(l => /^\s*[-*] /.test(l))) return "<ul>"+lines.map(l=>"<li>"+fmt(l.replace(/^\s*[-*] /,""))+"</li>").join("")+"</ul>";
+    return lines.map(l => /^\s*[-*] /.test(l) ? "• "+fmt(l.replace(/^\s*[-*] /,"")) : (/^#+ /.test(l) ? "<b>"+fmt(l.replace(/^#+ /,""))+"</b>" : fmt(l))).map(l=>"<p>"+l+"</p>").join("");
+  }).join("");
+}
+function table(el, rows, cols) {
+  if (!rows.length) { el.innerHTML = "<tr><td class='muted'>None</td></tr>"; return; }
+  cols = cols || Object.keys(rows[0]);
+  el.innerHTML = "<tr>"+cols.map(c=>"<th>"+esc(c)+"</th>").join("")+"</tr>" +
+    rows.map(r => "<tr>"+cols.map(c=>"<td>"+esc(typeof r[c]==="object"&&r[c]!==null?JSON.stringify(r[c]):r[c])+"</td>").join("")+"</tr>").join("");
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  if (!r.ok) throw new Error((await r.json().catch(()=>({detail:r.statusText}))).detail);
+  return r.json();
+}
+async function load() {
+  try {
+    const ds = await api("/api/datasets");
+    $("ds").innerHTML = ds.map(d => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
+    if (!ds.length) $("status").textContent = "No datasets available yet.";
+  } catch (e) { $("status").textContent = "Error: " + e.message; }
+}
+async function analyze() {
+  const id = $("ds").value; if (!id) return;
+  $("go").disabled = true; $("status").textContent = "Analyzing…";
+  try {
+    const r = await api(`/api/datasets/${encodeURIComponent(id)}/analyze`, {persona: $("persona").value});
+    $("out").hidden = false;
+    $("summary").innerHTML = md(r.summary);
+    $("src").textContent = r.summary_source === "llm" ? "Written by AI from the analysis below." : "";
+    $("score").textContent = Math.round(r.quality_score) + "/100";
+    $("score").style.color = r.quality_score >= 80 ? "var(--ok)" : r.quality_score >= 60 ? "var(--warn)" : "var(--crit)";
+    $("issues").innerHTML = r.quality_issues.map(i => `<div class="issue"><span class="sev ${i.severity}">${i.severity}</span>${esc(i.message)}</div>`).join("") || "<p class='muted'>No issues found.</p>";
+    $("insights").innerHTML = r.insights.map(i => `<div class="insight"><b>${esc(i.title)}<span class="tag">${esc(i.kind)}</span></b>${esc(i.detail)}</div>`).join("") || "<p class='muted'>No notable patterns.</p>";
+    $("norm").innerHTML = r.normalization.map(s => `<div class="issue"><b>${esc(s.column)}</b>: ${esc(s.detail)}</div>`).join("") || "<p class='muted'>Nothing to clean.</p>";
+    $("dl").href = `/api/datasets/${encodeURIComponent(id)}/normalized.csv`;
+    table($("profile"), r.profile.map(p => ({field:p.label, type:p.semantic_type, unit:p.unit||"", "missing %":p.missing_pct, distinct:p.unique,
+      summary: p.stats.mean!==undefined ? `avg ${p.stats.mean} (${p.stats.min} – ${p.stats.max})` : p.stats.min ? `${p.stats.min} → ${p.stats.max}` : p.stats.top ? Object.keys(p.stats.top).slice(0,4).join(", ") : "",
+      examples:(p.examples||[]).join(", ")})));
+    table($("anoms"), r.anomalies.slice(0, 25));
+    $("status").textContent = `${r.rows.toLocaleString()} rows · ${r.columns} fields`;
+  } catch (e) { $("status").textContent = "Error: " + e.message; }
+  $("go").disabled = false;
+}
+async function ask() {
+  const q = $("q").value.trim(); if (!q) return;
+  $("askb").disabled = true; $("answer").textContent = "Thinking…";
+  try {
+    const r = await api(`/api/datasets/${encodeURIComponent($("ds").value)}/ask`, {question:q, persona:$("persona").value});
+    $("answer").innerHTML = md(r.answer) + (r.tool_calls.length ? `<p class="muted">${r.tool_calls.length} computations on the data</p>` : "");
+  } catch (e) { $("answer").textContent = "Error: " + e.message; }
+  $("askb").disabled = false;
+}
+$("go").onclick = analyze; $("askb").onclick = ask;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+load();
+</script>
+</body>
+</html>

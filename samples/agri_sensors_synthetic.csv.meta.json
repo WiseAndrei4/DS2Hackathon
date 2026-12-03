@@ -1,0 +1,5 @@
+{
+  "title": "Farm sensors (synthetic)",
+  "description": "SYNTHETIC hourly air temperature, soil moisture and rainfall per parcel, shaped like an agriculture pilot export.",
+  "synthetic": true
+}
