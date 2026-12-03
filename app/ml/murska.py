@@ -285,10 +285,18 @@ def plan(traffic: pd.DataFrame | None, air_df: pd.DataFrame | None, bikes: pd.Da
     if link_info:
         if link_info.get("r") is not None:
             r = link_info["r"]
-            strength = "strongly" if abs(r) >= 0.5 else "moderately" if abs(r) >= 0.3 else "weakly"
-            notes.append(f"Traffic and PM10 over {link_info['hours']} shared hours: PM10 moves {strength} with traffic "
-                         f"(correlation {r:+.2f}); in the busiest quarter of hours it averages {link_info['pm10_busy']:.0f} "
-                         f"µg/m³, in the quietest {link_info['pm10_quiet']:.0f}.")
+            busy, quiet = link_info["pm10_busy"], link_info["pm10_quiet"]
+            head = (f"Traffic and PM10 over {link_info['hours']:,} shared hours: in the busiest quarter of traffic hours "
+                    f"PM10 averages {busy:.0f} µg/m³, in the quietest {quiet:.0f} (correlation {r:+.2f}). ")
+            if r >= 0.3:
+                notes.append(head + "PM10 rises with traffic here, so cutting through traffic near the worst stations "
+                                    "should lower it.")
+            elif r > 0.1:
+                notes.append(head + "PM10 rises only a little with traffic: traffic is a part of the problem, not most of it.")
+            else:
+                notes.append(head + "PM10 does not rise with traffic: it is highest at night, when traffic is lowest, which "
+                                    "points to home heating and still night air. Clean-air measures should start with "
+                                    "heating (old wood stoves, district heating), not with traffic.")
         elif link_info.get("traffic_to") is not None and link_info.get("air_from") is not None:
             notes.append(f"The traffic counters' newest data ({link_info['traffic_to']:%d %b}) ends before the air quality "
                          f"history read here starts ({link_info['air_from']:%d %b}), so how PM10 follows traffic cannot "

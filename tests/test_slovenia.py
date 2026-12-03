@@ -191,10 +191,15 @@ def test_registers_get_cross_dataset_findings(tmp_path):
 def test_every_topic_explains_with_charts(tmp_path, key):
     _, p, ex = agent(tmp_path)
     r = p.analyze(key)
-    topics = [t["id"] for t in ex.topics(key)]
+    assert [t["id"] for t in ex.topics(key)] == ["about", "analysis"]
+    topics = [t["id"] for t in ex.parts(key)]
     assert "now" in topics and "planning" in topics
     if key in ("si_traffic", "si_air"):
         assert "forecast" in topics and "models" in topics
+    analysis = ex.explain("analysis", key, r)
+    parts = [s["id"] for s in analysis.sections]
+    assert parts[:1] == ["now"] and "planning" in parts and "overview" not in parts
+    assert all(s["text"] for s in analysis.sections)
     for t in topics:
         a = ex.explain(t, key, r)
         assert a.answer and "Cluj" not in a.answer, (t, a.answer[:200])

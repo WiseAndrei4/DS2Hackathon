@@ -272,7 +272,7 @@ class Charts:
         moves = delta[:8] + [p for p in delta[::-1][:8] if p not in delta[:8]]
         if all(abs(p.forecast.get(last, 0) - (p.now or 0)) < 1e-9 for p in moves):
             out[0]["note"] = ("The forecast stays flat: no trained model is in use for this feed "
-                              "(see “How the forecasts work” for why).")
+                              "(“How the forecasts work” below says why).")
             moves = []
         out.append(bar(f"Expected change in the next {hlabel(hs[-1])}", [
             {"label": p.name, "value": round(p.forecast.get(last, 0) - (p.now or 0), 1),

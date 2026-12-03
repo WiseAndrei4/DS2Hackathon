@@ -46,11 +46,13 @@ def test_ml_endpoints_need_the_feeds():
 def test_every_explanation_topic():
     for d in client.get("/api/datasets").json():
         ts = client.get(f"/api/datasets/{d['id']}/topics").json()
-        assert {t["id"] for t in ts} >= {"overview", "fields", "quality", "findings", "anomalies"}
-        for t in ts:
+        assert [t["id"] for t in ts] == ["about", "analysis"]
+        for t in ts + [{"id": k} for k in ("overview", "fields", "quality", "findings", "anomalies")]:
             r = client.post(f"/api/datasets/{d['id']}/explain", json={"topic": t["id"]})
             assert r.status_code == 200, r.text
             assert len(r.json()["answer"]) > 50
             for c in r.json()["charts"]:
                 assert c["type"] in ("bar", "line", "map") and c["title"]
+        about = client.post(f"/api/datasets/{d['id']}/explain", json={"topic": "about"}).json()
+        assert [s["id"] for s in about["sections"]] == ["overview", "fields", "quality"]
     assert client.post(f"/api/datasets/{d['id']}/explain", json={"topic": "nope"}).status_code == 404

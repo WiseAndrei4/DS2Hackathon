@@ -17,6 +17,7 @@ beat it, the baseline is used and the model card says so.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +35,7 @@ T = "snapshot_at"
 MIN_ROWS = 30           # supervised rows needed to train a horizon (settings.ml_min_rows)
 MIN_TEST = 8            # held-out rows needed to measure the error
 MIN_SKILL = 0.02        # model must cut the baseline error by 2% to be used
+N_JOBS = min(4, os.cpu_count() or 2)  # threads per fit (more threads, little extra memory)
 
 
 @dataclass
@@ -127,7 +129,20 @@ def _new_model(n_rows: int):
     return XGBRegressor(
         n_estimators=300 if n_rows > 2000 else 150, max_depth=4 if n_rows > 2000 else 3, learning_rate=0.05,
         subsample=0.8, colsample_bytree=0.8, min_child_weight=3, reg_lambda=2.0,
-        tree_method="hist", enable_categorical=True, max_cat_to_onehot=1, n_jobs=2, random_state=0)
+        tree_method="hist", enable_categorical=True, max_cat_to_onehot=1, n_jobs=N_JOBS, random_state=0)
+
+
+def _more_trees(n_rows: int) -> int:
+    """Trees added when a model continues training on newer rows."""
+    return int(min(150, max(30, n_rows // 100)))
+
+
+def _continue(model, X: pd.DataFrame, y: pd.Series, n_trees: int):
+    """Boost `model` further: its trees are kept and `n_trees` new ones learn from (X, y)."""
+    nxt = _new_model(len(X))
+    nxt.set_params(n_estimators=n_trees)
+    nxt.fit(X, y, xgb_model=model.get_booster())
+    return nxt
 
 
 def _importance(model, cols: list[str], n: int = 4) -> list[str]:
@@ -174,9 +189,11 @@ def train_horizon(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec, horizon: int
     hm.skill = 1 - hm.model_mae / hm.baseline_mae if hm.baseline_mae > 0 else 0.0
 
     if hm.skill >= MIN_SKILL or use == "always":
-        final = _new_model(len(Xs))
-        final.fit(Xs, delta)
+        # the measured model goes on to learn the rows it did not train on, instead of a second fit from scratch
+        rest = ~train
+        final = _continue(m, Xs[rest], delta[rest], _more_trees(int(rest.sum()))) if rest.sum() >= MIN_TEST else m
         hm.method, hm.model, hm.mae = "xgboost", final, hm.model_mae
+        hm.train_rows = len(Xs)
         hm.top_features = _importance(final, list(Xs.columns))
         hm.note = (f"{100 * hm.skill:.0f}% lower error than assuming no change" if hm.skill >= MIN_SKILL else
                    f"used although, on this short history, 'no change' was as good or better "
@@ -185,6 +202,60 @@ def train_horizon(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec, horizon: int
         hm.mae = hm.baseline_mae
         hm.note = ("the model does not beat 'no change' on recent data yet "
                    f"(error {hm.model_mae:.2f} vs {hm.baseline_mae:.2f} {spec.unit}), so 'no change' is used")
+    return hm
+
+
+def continue_horizon(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec, horizon: int, base: HorizonModel,
+                     since: pd.Timestamp, use: str = "always", min_rows: int = MIN_ROWS) -> HorizonModel:
+    """Train a saved model further on the examples newer than `since` (its last training).
+
+    Its trees stay; new trees learn the new rows. When there are enough new rows, the
+    continued model is scored on the newest 20% of them against the saved model and
+    against "no change", and the saved model is kept if continuing made it worse.
+    """
+    if base.model is None:  # nothing to continue from
+        return train_horizon(panel, X, spec, horizon, use, min_rows)
+    tol = max(_poll_step(panel) * 0.6, pd.Timedelta(minutes=2))
+    future = _at_offset(panel, spec, horizon, tol, "future")
+    t_all = panel[T]
+    ok = future.notna() & X["now"].notna() & (t_all > since)
+    Xs, delta, t = X[ok], (future - X["now"])[ok], t_all[ok]
+    if len(Xs) < max(MIN_TEST, min_rows // 3):
+        base.note = (f"kept as it was: only {len(Xs)} new examples since its last training "
+                     f"({since:%Y-%m-%d %H:%M} UTC)")
+        return base
+    rounds = f"continued with {len(Xs):,} new examples"
+    cut = t.quantile(0.8)
+    train = t + pd.Timedelta(minutes=horizon) <= cut
+    test = t >= cut
+    hm = HorizonModel(horizon=horizon, method="xgboost", train_rows=base.train_rows + len(Xs))
+    if train.sum() >= MIN_TEST and test.sum() >= MIN_TEST:
+        cand = _continue(base.model, Xs[train], delta[train], _more_trees(int(train.sum())))
+        now_test = Xs.loc[test, "now"].to_numpy(dtype=float)
+        actual = now_test + delta[test].to_numpy(dtype=float)
+        err = lambda m: float(np.mean(np.abs(_bounds(now_test + m.predict(Xs[test]), Xs[test], spec) - actual)))
+        cand_mae, base_mae = err(cand), err(base.model)
+        hm.baseline_mae = float(np.mean(np.abs(now_test - actual)))
+        hm.test_rows = int(test.sum())
+        if cand_mae > base_mae and use != "always":
+            base.model_mae = base.mae = base_mae
+            base.baseline_mae, base.test_rows = hm.baseline_mae, hm.test_rows
+            base.skill = 1 - base_mae / hm.baseline_mae if hm.baseline_mae > 0 else 0.0
+            base.note = (f"kept as it was: continuing on {len(Xs):,} new examples made it worse "
+                         f"(error {cand_mae:.2f} vs {base_mae:.2f} {spec.unit} on the newest ones)")
+            return base
+        rest = ~train
+        hm.model = _continue(cand, Xs[rest], delta[rest], _more_trees(int(rest.sum())))
+        hm.model_mae = hm.mae = cand_mae
+        hm.skill = 1 - cand_mae / hm.baseline_mae if hm.baseline_mae > 0 else 0.0
+        hm.note = (f"{rounds}; error {cand_mae:.2f} {spec.unit} on the newest of them (before: {base_mae:.2f}, "
+                   f"no change: {hm.baseline_mae:.2f})")
+    else:
+        hm.model = _continue(base.model, Xs, delta, _more_trees(len(Xs)))
+        hm.mae, hm.model_mae, hm.baseline_mae, hm.skill = base.mae, base.model_mae, base.baseline_mae, base.skill
+        hm.test_rows = base.test_rows
+        hm.note = f"{rounds}; too few to measure the error again, so the last measured error is shown"
+    hm.top_features = _importance(hm.model, list(Xs.columns))
     return hm
 
 
@@ -228,6 +299,25 @@ def train_all(panel: pd.DataFrame, spec: Spec, use: str = "always",
             log.exception("training %s +%s min failed", spec.feed, h)
             models[h] = HorizonModel(horizon=h, method="persistence", note=f"training failed: {e}")
     return models, cats
+
+
+def continue_all(panel: pd.DataFrame, spec: Spec, saved: dict[int, HorizonModel], cats: list[str],
+                 since: pd.Timestamp, use: str = "always",
+                 min_rows: int = MIN_ROWS) -> dict[int, HorizonModel]:
+    """Continue every horizon of a saved forecast. Series the saved model never saw are
+    treated as unknown, as at prediction time; a full retrain learns them."""
+    panel = _clean(panel, spec)
+    X = features(panel, spec, cats)
+    models = {}
+    for h in spec.horizons:
+        base = saved.get(h) or HorizonModel(horizon=h, method="persistence")
+        try:
+            models[h] = continue_horizon(panel, X, spec, h, base, since, use, min_rows)
+        except Exception as e:
+            log.exception("continuing %s +%s min failed", spec.feed, h)
+            base.note = f"kept as it was: continuing failed ({e})"
+            models[h] = base
+    return models
 
 
 def untrained(why: str, horizons: tuple[int, ...] = HORIZONS) -> dict[int, HorizonModel]:

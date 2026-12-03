@@ -10,6 +10,7 @@ Everything is computed in this container; no external AI service.
 """
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -68,10 +69,14 @@ def _change_words(f: str) -> str:
     return "change since the same hour yesterday" if m == 1440 else f"how it changed in the last {fc.hlabel(m)}"
 
 
-def words(features: list[str]) -> list[str]:
+SERIES_WORDS = {"bikes": "which station", "parking": "which car park", "vehicles": "which area",
+                "si_traffic": "which counter", "si_air": "which air station"}
+
+
+def words(features: list[str], feed: str | None = None) -> list[str]:
     out = []
     for f in features:
-        w = FEATURE_WORDS.get(f) or (_change_words(f) if f.startswith("change_last") else f.replace("_", " "))
+        w = (SERIES_WORDS.get(feed) if f == "series" and feed else None) or FEATURE_WORDS.get(f) or (_change_words(f) if f.startswith("change_last") else f.replace("_", " "))
         if w not in out:
             out.append(w)
     return out
@@ -222,7 +227,7 @@ class MobilityML:
             stale = not saved or not last or time.time() - last[0] > RETRAIN_MIN * 60 or (
                 not any(m.model is not None for m in saved["models"].values()) and snaps != last[1])
             if stale:
-                self.train_forecast(feed, None if self.is_si(feed) else panel)
+                self.train_forecast(feed, None if self.is_si(feed) else panel, mode="continue")
         saved = self.store.load(FORECAST.format(feed=feed))
         if saved:
             return saved["models"], saved["cats"], saved.get("saved_at")
@@ -230,8 +235,14 @@ class MobilityML:
 
     # ------------------------------------------------------------------ training (explicit)
 
-    def train_forecast(self, feed: str, panel: pd.DataFrame | None = None) -> dict:
-        """Fit the 15/30/60 min models of one feed on its recorded history and save them."""
+    def train_forecast(self, feed: str, panel: pd.DataFrame | None = None, mode: str = "full") -> dict:
+        """Fit the models of one feed on its history and save them.
+
+        mode="full": from scratch on all the history.
+        mode="continue": the saved models train further on the history newer than their last
+        training (a full fit when there is no saved model yet)."""
+        if mode not in ("full", "continue"):
+            raise ValueError(f"mode must be 'full' or 'continue', not {mode!r}")
         if not self.available(feed):
             raise KeyError(feed)
         if panel is None and self.is_si(feed):
@@ -242,11 +253,25 @@ class MobilityML:
                                                          "; record snapshots first (scripts/collect.py)"))
         snaps = self._history_len(feed, panel)
         t0 = time.time()
-        models, cats = fc.train_all(panel, SPECS[feed], self.s.ml_use_model, self.s.ml_min_rows)
-        log.info("trained %s forecasts on %s rows in %.1fs", feed, len(panel), time.time() - t0)
+        saved = self.store.load(FORECAST.format(feed=feed)) if mode == "continue" else None
+        if saved and saved.get("history_to"):
+            since = pd.Timestamp(saved["history_to"])
+            models = fc.continue_all(panel, SPECS[feed], copy.deepcopy(saved["models"]), saved["cats"], since,
+                                     self.s.ml_use_model, self.s.ml_min_rows)
+            cats, rounds = saved["cats"], saved.get("rounds", 1) + 1
+            start = min(pd.Timestamp(saved.get("history_from") or panel["snapshot_at"].min()), panel["snapshot_at"].min())
+            unseen = set(panel[SPECS[feed].entity].astype(str)) - set(cats)
+            if unseen:
+                log.info("%s: %s series the saved model never saw (a full retrain learns them)", feed, len(unseen))
+        else:
+            models, cats = fc.train_all(panel, SPECS[feed], self.s.ml_use_model, self.s.ml_min_rows)
+            rounds, start, mode = 1, panel["snapshot_at"].min(), "full"
+        log.info("%s %s forecasts on %s rows in %.1fs", "continued" if mode == "continue" else "trained",
+                 feed, len(panel), time.time() - t0)
         self.store.save(FORECAST.format(feed=feed), {
             "feed": feed, "models": models, "cats": cats, "rows": len(panel), "history_snapshots": snaps,
-            "history_from": panel["snapshot_at"].min().isoformat(), "history_to": panel["snapshot_at"].max().isoformat()})
+            "history_from": start.isoformat(), "history_to": panel["snapshot_at"].max().isoformat(),
+            "rounds": rounds, "mode": mode})
         with self._lock:
             self._auto[feed] = (time.time(), snaps)
             self._forecasts.pop(feed, None)
@@ -309,7 +334,7 @@ class MobilityML:
             name=f"{spec.label.capitalize()} in {h} min", method=m.method, horizon_min=h,
             train_rows=m.train_rows, test_rows=m.test_rows, unit=spec.unit,
             mae=_r(m.mae), baseline_mae=_r(m.baseline_mae), skill=_r(m.skill),
-            top_features=words(m.top_features), note=m.note, trained_at=trained_at) for h, m in models.items()]
+            top_features=words(m.top_features, feed), note=m.note, trained_at=trained_at) for h, m in models.items()]
         last = panel[panel["snapshot_at"] == panel["snapshot_at"].max()]
         caps = last.set_index(last[spec.entity].astype(str))[spec.cap] if spec.cap else None
         preds = []
@@ -393,7 +418,7 @@ class MobilityML:
                 now = sum(p.now or 0 for p in res.predictions)
                 later = sum(p.forecast.get(last, p.now or 0) for p in res.predictions)
                 out.append(Insight(kind="forecast", score=0.88, columns=[],
-                                   title=f"Traffic in the next {fc.hlabel(self.horizons(feed)[-1])}: {fmt(now)} → {fmt(later)} vehicles/h",
+                                   title=f"Traffic in the next {fc.hlabel(self.horizons(feed)[-1])}: {now:,.0f} → {later:,.0f} vehicles/h",
                                    detail=f"All {len(res.predictions)} counters together, from the newest hour{when}."))
             else:
                 worst = max(res.predictions, key=lambda p: p.forecast.get(last, 0))
@@ -626,7 +651,7 @@ class MobilityML:
                 kind="recommendation", score=0.93, columns=["settlement", "streets"],
                 title=f"{r['settlement']} is the largest settlement without a bike station ({r['streets']} named streets)",
                 detail="Next: " + ", ".join(f"{x.settlement} ({x.streets})" for x in big.iloc[1:4].itertuples())
-                       + ". See “What the city could build or change”."))
+                       + ". See “What the city could build or change” under “Analyze the data”."))
         if feed == "si_settlements" and "named_streets" in cov:
             plain = cov[~cov["named_streets"]]
             if len(plain):
@@ -646,6 +671,8 @@ class MobilityML:
                 "trained_at": saved.get("saved_at") if saved else None,
                 "trained_on_snapshots": saved.get("history_snapshots") if saved else None,
                 "horizons": {h: m.method for h, m in saved["models"].items()} if saved else {},
+                "history_to": saved.get("history_to") if saved else None,
+                "training_rounds": saved.get("rounds", 1) if saved else 0,
             }
         sites = self.store.load(SITES)
         out["bike_sites"] = {"trained_at": sites.get("saved_at"), "method": sites["card"].method,

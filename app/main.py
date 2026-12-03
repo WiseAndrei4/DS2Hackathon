@@ -131,9 +131,14 @@ def ml_status():
 
 
 @app.post("/api/ml/train")
-def ml_train(feeds: str | None = None, sites: bool = True):
-    """Fit the models on the history this container recorded and save them to MODEL_DIR.
-    Same as `python scripts/train.py`, for a deployed agent. Runs only when called."""
+def ml_train(feeds: str | None = None, sites: bool = True, mode: str = "continue"):
+    """Fit the models and save them to MODEL_DIR. Same as `python scripts/train.py`, for a deployed
+    agent. Runs only when called. mode: continue (saved models learn the newer history), full
+    (from scratch) or keep (nothing is fitted; returns the saved models' status)."""
+    if mode not in ("continue", "full", "keep"):
+        raise HTTPException(400, "mode must be continue, full or keep")
+    if mode == "keep":
+        return ml.status()
     if not ml.feeds:
         raise HTTPException(400, "training needs DATA_SOURCE=endpoints with the Cluj or Murska Sobota feeds")
     out: dict = {}
@@ -142,7 +147,7 @@ def ml_train(feeds: str | None = None, sites: bool = True):
             raise HTTPException(404, f"unknown feed {feed!r}; one of {list(FEEDS)}")
         try:
             out[feed] = {h: {"method": m.method, "mae": m.mae, "baseline_mae": m.baseline_mae, "skill": m.skill,
-                             "note": m.note} for h, m in ml.train_forecast(feed).items()}
+                             "note": m.note} for h, m in ml.train_forecast(feed, mode=mode).items()}
         except (KeyError, ValueError, ConnectorError) as e:
             out[feed] = {"error": str(e)}
     if ml.available("si_traffic") and ml.available("si_air") and (not feeds or "si_air" in feeds):

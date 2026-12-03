@@ -55,6 +55,16 @@ TOPICS: dict[str, tuple[str, bool]] = {
 }
 
 
+# What the UI offers: two views, each made of the topics above, in reading order.
+GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "about": ("What is this data?", ("overview", "fields", "quality")),
+    "analysis": ("Analyze the data", ("now", "forecast", "planning", "findings", "anomalies", "models")),
+}
+SECTION_TITLES = {"overview": "In brief", "fields": "Every field", "quality": "How reliable it is",
+                  "findings": "Everything else that stands out", "anomalies": "Unusual records",
+                  "models": "How the forecasts work"}
+
+
 class Explainer:
     def __init__(self, qa):
         self.qa = qa  # reuses the computations in QA for the live-feed topics
@@ -67,6 +77,11 @@ class Explainer:
         return feed if self.ml.available(feed) else None
 
     def topics(self, dataset_id: str) -> list[dict]:
+        """The two views the UI shows. The single topics stay available through explain()."""
+        return [{"id": g, "label": label} for g, (label, _) in GROUPS.items()]
+
+    def parts(self, dataset_id: str) -> list[dict]:
+        """Every single topic this dataset supports, with its label."""
         key = dataset_id.removesuffix("@history")
         if self.regional.handles(key):
             extra = self.regional.topics(key)
@@ -76,6 +91,8 @@ class Explainer:
         return [{"id": k, "label": label} for k, (label, needs) in TOPICS.items() if live or not needs]
 
     def explain(self, topic: str, dataset_id: str, report: Report) -> AskResponse:
+        if topic in GROUPS:
+            return self._group(topic, dataset_id, report)
         if topic not in TOPICS:
             raise KeyError(topic)
         key = dataset_id.removesuffix("@history")
@@ -93,6 +110,45 @@ class Explainer:
         text = getattr(self, "_" + topic)(report, feed, calls)
         charts = self.charts.build(topic, report, feed, dataset_id)
         return AskResponse(answer=text, source="ml" if feed else "rules", tool_calls=calls, charts=charts)
+
+    def _group(self, group: str, dataset_id: str, report: Report) -> AskResponse:
+        available = {p["id"]: p["label"] for p in self.parts(dataset_id)}
+        sections, said, calls, source = [], "", [], "rules"
+        for topic in GROUPS[group][1]:
+            if topic not in available or (topic == "anomalies" and not report.anomalies):
+                continue
+            if topic == "findings":  # only what the sections above have not said yet
+                skip = {"forecast"} if "forecast" in {s["id"] for s in sections} else set()
+                text = self._findings_except(report, said, skip)
+                if not text:
+                    continue
+                a = AskResponse(answer=text, source="rules",
+                                charts=self.charts.build("findings", report, self.feed_of(dataset_id), dataset_id))
+            else:
+                a = self.explain(topic, dataset_id, report)
+            said += a.answer
+            calls += a.tool_calls
+            source = "ml" if a.source == "ml" else source
+            title = SECTION_TITLES.get(topic) or available[topic]
+            sections.append({"id": topic, "title": title, "text": a.answer, "charts": a.charts})
+        answer = "\n\n".join(f"## {s['title']}\n\n{s['text']}" for s in sections)
+        return AskResponse(answer=answer, source=source, tool_calls=calls, sections=sections,
+                           charts=[c for s in sections for c in s["charts"]])
+
+    @staticmethod
+    def _findings_except(r: Report, said: str, skip_kinds=frozenset()) -> str:
+        items = [i for i in sorted(r.insights, key=lambda i: -i.score)
+                 if i.title not in said and i.kind not in skip_kinds]
+        if not items:
+            return ""
+        by = defaultdict(list)
+        for i in items:
+            by[i.kind].append(i)
+        out = []
+        for kind, xs in by.items():
+            out.append(f"**{KIND_WORDS.get(kind, kind.replace('_', ' ').capitalize())}**")
+            out += [f"- **{i.title}.** {i.detail}" for i in xs]
+        return "\n".join(out)
 
     # ------------------------------------------------------------------ any dataset
     def _overview(self, r: Report, feed, calls) -> str:
@@ -123,10 +179,7 @@ class Explainer:
         if any(t in groups for t in ("geo_lat", "geo_lon")):
             out.append("\nBecause it has coordinates, every record can be placed on a map.")
         grade = "good" if r.quality_score >= 80 else "fair" if r.quality_score >= 60 else "poor"
-        out.append(f"\nOverall data quality is **{grade}** ({r.quality_score:.0f}/100); "
-                   "see “How reliable is it?” for the details.")
-        if r.summary:
-            out.append("\n**In short**\n\n" + r.summary)
+        out.append(f"\nOverall data quality is **{grade}** ({r.quality_score:.0f}/100).")
         return "\n".join(out)
 
     def _fields(self, r: Report, feed, calls) -> str:
@@ -173,7 +226,7 @@ class Explainer:
         if r.normalization:
             out.append("\n**What the agent cleaned before analysing**")
             out += [f"- **{s.column}**: {s.detail}" for s in r.normalization]
-            out.append("\nThe cleaned version can be downloaded with “Download normalized CSV”.")
+            out.append("\nThe cleaned version can be downloaded with “Download the cleaned data (CSV)”.")
         else:
             out.append("\nNothing needed cleaning.")
         return "\n".join(out)

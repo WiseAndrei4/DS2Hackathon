@@ -53,6 +53,11 @@
   #answer p, #summary p { margin:.45em 0; }
   .mdh { font-weight:600; margin-top:1em !important; }
   code { font-size:.9em; background:var(--bg); padding:1px 4px; border-radius:4px; }
+  .part { border-top:1px solid var(--line); padding-top:6px; margin-top:18px; }
+  .part:first-child { border-top:0; margin-top:0; }
+  .part-title { font-size:17px; margin:8px 0 4px; }
+  .chartgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:12px; }
+  .chartgrid:empty { display:none; }
   #charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:16px; }
   .chart { border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
   .chart.wide { grid-column:1 / -1; }
@@ -107,7 +112,7 @@
   .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent);
           border-radius:50%; animation:spin .8s linear infinite; vertical-align:-1px; margin-right:6px; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #charts { grid-template-columns:1fr; } }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #charts, .chartgrid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -258,7 +263,7 @@ async function analyze() {
     }));
     $("status").textContent = `${r.rows.toLocaleString()} rows · ${r.columns} fields`;
     await loadTopics(id);
-    const first = $("topics").querySelector('button[data-t="now"]') || $("topics").querySelector("button");
+    const first = $("topics").querySelector('button[data-t="analysis"]') || $("topics").querySelector("button");
     if (first) explain(first);
   } catch (e) { $("status").textContent = "Error: " + e.message; }
   $("go").disabled = false;
@@ -275,8 +280,19 @@ async function explain(btn) {
   $("answer").innerHTML = '<span class="spin"></span>Working it out…'; $("charts").innerHTML = "";
   try {
     const r = await api(`/api/datasets/${encodeURIComponent($("ds").value)}/explain`, {topic:btn.dataset.t, persona:$("persona").value});
-    $("answer").innerHTML = md(r.answer);
-    renderCharts(r.charts || []);
+    if (r.sections && r.sections.length) {
+      $("answer").innerHTML = "";
+      for (const s of r.sections) {
+        const sec = document.createElement("section"); sec.className = "part";
+        sec.innerHTML = `<h3 class="part-title">${esc(s.title)}</h3>` + md(s.text);
+        const grid = document.createElement("div"); grid.className = "chartgrid"; sec.appendChild(grid);
+        $("answer").appendChild(sec);
+        renderCharts(s.charts || [], grid);
+      }
+    } else {
+      $("answer").innerHTML = md(r.answer);
+      renderCharts(r.charts || []);
+    }
   } catch (e) { $("answer").textContent = "Error: " + e.message; }
   btns.forEach(b => b.disabled = false);
 }
@@ -292,8 +308,8 @@ document.addEventListener("mousemove", e => {
   tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
   tip.style.top = (e.clientY + 14) + "px";
 });
-function renderCharts(charts) {
-  const box = $("charts"); box.innerHTML = "";
+function renderCharts(charts, box = $("charts")) {
+  box.innerHTML = "";
   for (const c of charts) {
     const el = document.createElement("div");
     el.className = "chart" + (c.type === "map" ? " wide" : "");

@@ -44,6 +44,14 @@ from app.sources.base import RawData
 log = logging.getLogger(__name__)
 HISTORY = "@history"
 
+def _ts(s) -> datetime:
+    """An ISO time from the provider ('2026-12-03T13:00:27.185625Z') as an aware datetime."""
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
 REGIONS = {"cluj": "Cluj-Napoca, Romania", "murska_sobota": "Murska Sobota, Slovenia"}
 
 
@@ -165,8 +173,9 @@ class EndpointSource:
             raise ConnectorError(f"the provider has not published any data for {feed.key} yet; try another dataset")
         return r.content, r.headers.get("content-type", "application/json")
 
-    def _get_pages(self, feed: Feed, pages: int | None = None) -> tuple[bytes, str]:
-        """Newest rows first, page by page, up to `pages` (default SI_MAX_PAGES) pages."""
+    def _get_pages(self, feed: Feed, pages: int | None = None, until: str | None = None) -> tuple[bytes, str]:
+        """Newest rows first, page by page, up to `pages` (default SI_MAX_PAGES) pages.
+        `until`: stop after the page that reaches back to this time (rows already cached)."""
         items: list = []
         for page in range(1, max(1, pages or self.s.si_max_pages) + 1):
             r = self._request(feed, {"page": page, "pageSize": self.s.si_page_size, "order": "desc"})
@@ -177,6 +186,8 @@ class EndpointSource:
             got = body.get("items") or [] if isinstance(body, dict) else []
             items.extend(got)
             if not got or len(items) >= int(body.get("total") or 0):
+                break
+            if until and min(_ts(r.get("time")) for r in got) <= _ts(until):
                 break
         if not items:
             raise ConnectorError(f"the provider has not published any data for {feed.key} yet; try another dataset")
@@ -218,12 +229,30 @@ class EndpointSource:
                 tmp.replace(f)
 
     def fetch_deep(self, key: str, pages: int) -> RawData:
-        """More of a paged feed's history than the UI reads (for training). Not cached."""
+        """Up to `pages` pages of a paged feed's history, for training. The rows are kept in
+        <CACHE_DIR>/history/<key>.provider.json, so the next call downloads only the hours
+        since the newest cached one (the provider's history does not change)."""
         feed = self.feeds[key]
         if not feed.paged:
             return self.fetch(key)
-        content, media_type = self._get_pages(feed, pages)
-        return RawData(content, media_type, f"{key}.json")
+        cache = self.dir / f"{key}.provider.json"
+        try:
+            old = json.loads(cache.read_text()) if cache.exists() else []
+        except ValueError:  # cut short by a crash: download again
+            old = []
+        newest = max((r["time"] for r in old if r.get("time")), key=_ts, default=None)
+        content, _ = self._get_pages(feed, pages, until=newest)
+        new = json.loads(content)
+        rows = {(r.get("time"), r.get("entity_id")): r for r in old}
+        added = sum(1 for r in new if (r.get("time"), r.get("entity_id")) not in rows)
+        rows.update({(r.get("time"), r.get("entity_id")): r for r in new})
+        keep = sorted(rows.values(), key=lambda r: _ts(r.get("time")))[-pages * self.s.si_page_size:]
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keep, separators=(",", ":")))
+        tmp.replace(cache)
+        self.last_deep = {"key": key, "cached": len(old), "downloaded": len(new), "new": added, "rows": len(keep)}
+        log.info("%s history: %s cached rows, %s downloaded, %s new", key, len(old), len(new), added)
+        return RawData(json.dumps(keep).encode(), "application/json", f"{key}.json")
 
     def snapshot(self, key: str) -> RawData:
         feed = self.feeds[key]

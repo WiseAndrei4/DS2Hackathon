@@ -11,7 +11,10 @@
 # Usage:
 #   ./run.sh                     # all steps
 #   ./run.sh --collect 60        # record the feeds for 60 min before training
-#   ./run.sh --no-train          # keep the models already in models/
+#   ./run.sh --train-mode continue   # saved models learn the newer history (default without a terminal)
+#   ./run.sh --train-mode full       # retrain every model from scratch
+#   ./run.sh --no-train          # keep the models already in models/ (same as --train-mode keep)
+#   (run from a terminal with saved models and no --train-mode, it asks which one)
 #   ./run.sh --no-package        # skip the .tar/.zip
 #   ./run.sh --no-install --no-train --no-package   # just start the app
 #   ./run.sh --port 9000
@@ -22,7 +25,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-PORT=8080 INSTALL=1 TRAIN=1 PACKAGE=1 SERVE=1 COLLECT_MIN=0
+PORT=8080 INSTALL=1 TRAIN=1 PACKAGE=1 SERVE=1 COLLECT_MIN=0 TRAIN_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift ;;
@@ -31,7 +34,8 @@ while [ $# -gt 0 ]; do
     --no-train) TRAIN=0 ;;
     --no-package) PACKAGE=0 ;;
     --no-serve) SERVE=0 ;;
-    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --train-mode) TRAIN_MODE="$2"; shift ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see ./run.sh --help)" >&2; exit 2 ;;
   esac
   shift
@@ -73,9 +77,22 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. train
+if [ "$TRAIN" = 1 ] && [ -z "$TRAIN_MODE" ]; then
+  if [ -t 0 ] && ls models/forecast_*.joblib >/dev/null 2>&1; then
+    "$PY" scripts/train.py --mode keep | tail -n +5
+    printf '\nSaved models found. [c]ontinue training them on the newer history (fast), [f]ull retrain from\n'
+    printf 'scratch (slow), or [k]eep them as they are? [C/f/k] '
+    read -r answer || answer=""
+    case "${answer,,}" in f|full) TRAIN_MODE=full ;; k|keep) TRAIN_MODE=keep ;; *) TRAIN_MODE=continue ;; esac
+  else
+    TRAIN_MODE=continue
+  fi
+fi
+case "$TRAIN_MODE" in ""|continue|full|keep) ;; *) echo "--train-mode must be continue, full or keep" >&2; exit 2 ;; esac
+[ "$TRAIN_MODE" = keep ] && TRAIN=0
 if [ "$TRAIN" = 1 ]; then
-  step "3/5 train the models"
-  "$PY" scripts/train.py || warn "some models were not trained (see above); the app uses 'no change' forecasts for them"
+  step "3/5 train the models ($TRAIN_MODE)"
+  "$PY" scripts/train.py --mode "$TRAIN_MODE" || warn "some models were not trained (see above); the app uses 'no change' forecasts for them"
 else
   step "3/5 train the models: skipped"
 fi

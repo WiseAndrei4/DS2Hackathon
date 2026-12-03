@@ -82,6 +82,8 @@ class AskResponse(BaseModel):
     source: Literal["ml", "rules"]  # ml: intent classifier + models; rules: fallback help text
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     charts: list[dict[str, Any]] = Field(default_factory=list)  # see app/explain/charts.py
+    # grouped explanations: one entry per part, {"id", "title", "text", "charts"}, in reading order
+    sections: list[dict[str, Any]] = Field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- forecasting & planning
