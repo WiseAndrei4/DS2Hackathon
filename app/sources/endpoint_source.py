@@ -1,8 +1,16 @@
-"""Reads the hackathon pilot datasets straight from the provider's data plane.
+"""Reads the hackathon pilot datasets straight from the providers' data planes.
 
 For the hackathon, contracts are already negotiated: each dataset comes with
-a data plane endpoint and an access token (`Authorization: <token>`). The
-three Cluj-Napoca feeds are live, so:
+a data plane endpoint and an access token (`Authorization: <token>`). Two
+pilots are wired in, each a "region" the UI can switch between:
+
+- Cluj-Napoca, Romania: vehicles, bikes, parking (live); air quality (daily
+  PM10 history)
+- Murska Sobota, Slovenia: traffic counts, air quality, bike docking stations,
+  streets, city districts, settlements, geo entities. Traffic and air quality
+  are long hourly histories served in pages; the agent reads the newest pages.
+
+The three Cluj-Napoca feeds are live, so:
 
 - `<feed>` is the current snapshot (reused for LIVE_TTL_S seconds),
 - `<feed>@history` is every snapshot this agent has recorded, with a
@@ -36,6 +44,8 @@ from app.sources.base import RawData
 log = logging.getLogger(__name__)
 HISTORY = "@history"
 
+REGIONS = {"cluj": "Cluj-Napoca, Romania", "murska_sobota": "Murska Sobota, Slovenia"}
+
 
 @dataclass
 class Feed:
@@ -44,6 +54,11 @@ class Feed:
     history: bool     # record snapshots
     compact: Callable[[list, datetime], list] | None = None  # what to keep of each snapshot
     history_title: str | None = None
+    url: str = ""
+    region: str = "cluj"
+    paged: bool = False           # {"page", "pageSize", "total", "items"} responses
+    title: str | None = None      # for feeds without a domain
+    description: str | None = None
 
 
 class EndpointSource:
@@ -60,6 +75,22 @@ class EndpointSource:
                                   ("parking", settings.parking_token, ()))
             if tok
         }
+        if settings.air_token:  # a daily history kept by the provider: nothing to record
+            self.feeds["air"] = Feed("air", settings.air_token, False)
+        for f in self.feeds.values():
+            f.url = settings.dataplane_url
+        si = (("si_traffic", settings.si_traffic_token, True, None, None),
+              ("si_air", settings.si_air_token, True, None, None),
+              ("si_bikes", settings.si_bikes_token, False, None, None),
+              ("si_streets", settings.si_streets_token, False, None, None),
+              ("si_districts", settings.si_districts_token, False, None, None),
+              ("si_settlements", settings.si_settlements_token, False, None, None),
+              ("si_geo", settings.si_geo_token, False, "Geo entities (Murska Sobota)",
+               "Geographic entities of the Murska Sobota pilot (counters, stations, districts)."))
+        for key, tok, paged, title, desc in si:
+            if tok:
+                self.feeds[key] = Feed(key, tok, False, url=settings.si_dataplane_url, region="murska_sobota",
+                                       paged=paged, title=title, description=desc)
         self.dir = self._history_dir(settings.cache_dir / "history")
         self._locks = {k: threading.Lock() for k in self.feeds}
         self._stop = threading.Event()
@@ -97,10 +128,12 @@ class EndpointSource:
     def list_datasets(self) -> list[DatasetInfo]:
         out = []
         for f in self.feeds.values():
-            d = BY_KEY[f.key]
-            out.append(DatasetInfo(id=f.key, title=d.title, source=self.name, description=d.description,
+            d = BY_KEY.get(f.key)
+            region = {"region": f.region, "region_name": REGIONS[f.region]}
+            out.append(DatasetInfo(id=f.key, title=d.title if d else f.title or f.key, source=self.name,
+                                   description=d.description if d else f.description,
                                    media_type="application/json",
-                                   extra={"endpoint": self.s.dataplane_url, "live": True}))
+                                   extra={"endpoint": f.url, "live": f.history, **region}))
             if f.history:
                 snaps = self._snapshots(f.key)
                 span = (f"{len(snaps)} snapshots since {snaps[0]['t'][:16].replace('T', ' ')} UTC"
@@ -111,10 +144,13 @@ class EndpointSource:
                                 + (f"every {self.s.poll_interval_s / 60:g} min" if self.s.poll_interval_s > 0
                                    else "each time the live feed is read")
                                 + f", for trends and daily patterns ({span}).",
-                    media_type="application/json", extra={"snapshots": len(snaps), "live": False}))
+                    media_type="application/json", extra={"snapshots": len(snaps), "live": False, **region}))
         return out
 
     def max_age(self, dataset_id: str) -> float | None:
+        feed = self.feeds.get(dataset_id.removesuffix(HISTORY))
+        if feed and not feed.history:  # hourly, daily or reference data: no need to re-read every minute
+            return 900.0
         if dataset_id.endswith(HISTORY):
             return max(self.s.poll_interval_s, self.s.live_ttl_s) or self.s.live_ttl_s
         return self.s.live_ttl_s
@@ -122,8 +158,34 @@ class EndpointSource:
     # ------------------------------------------------------------------ fetching
 
     def _get(self, feed: Feed) -> tuple[bytes, str]:
+        if feed.paged:
+            return self._get_pages(feed)
+        r = self._request(feed)
+        if r.content.strip() in (b"", b"null"):
+            raise ConnectorError(f"the provider has not published any data for {feed.key} yet; try another dataset")
+        return r.content, r.headers.get("content-type", "application/json")
+
+    def _get_pages(self, feed: Feed, pages: int | None = None) -> tuple[bytes, str]:
+        """Newest rows first, page by page, up to `pages` (default SI_MAX_PAGES) pages."""
+        items: list = []
+        for page in range(1, max(1, pages or self.s.si_max_pages) + 1):
+            r = self._request(feed, {"page": page, "pageSize": self.s.si_page_size, "order": "desc"})
+            try:
+                body = r.json()
+            except ValueError as e:
+                raise ConnectorError(f"data plane sent a page of {feed.key} that is not JSON") from e
+            got = body.get("items") or [] if isinstance(body, dict) else []
+            items.extend(got)
+            if not got or len(items) >= int(body.get("total") or 0):
+                break
+        if not items:
+            raise ConnectorError(f"the provider has not published any data for {feed.key} yet; try another dataset")
+        items.reverse()  # oldest first, like the other feeds
+        return json.dumps(items).encode(), "application/json"
+
+    def _request(self, feed: Feed, params: dict | None = None) -> httpx.Response:
         try:
-            r = self.http.get(self.s.dataplane_url, headers={"Authorization": feed.token})
+            r = self.http.get(feed.url or self.s.dataplane_url, headers={"Authorization": feed.token}, params=params)
         except httpx.HTTPError as e:
             raise ConnectorError(f"data plane unreachable for {feed.key}: {e}") from e
         if r.status_code in (401, 403):
@@ -131,7 +193,7 @@ class EndpointSource:
                                  "it may have expired, ask the organisers for a new one")
         if r.status_code >= 400:
             raise ConnectorError(f"data plane returned HTTP {r.status_code} for {feed.key}")
-        return r.content, r.headers.get("content-type", "application/json")
+        return r
 
     def _record(self, feed: Feed, content: bytes) -> None:
         if not feed.history:
@@ -154,6 +216,14 @@ class EndpointSource:
                 tmp = f.with_suffix(".tmp")
                 tmp.write_text("\n".join(lines[-self.s.history_max_snapshots:]) + "\n")
                 tmp.replace(f)
+
+    def fetch_deep(self, key: str, pages: int) -> RawData:
+        """More of a paged feed's history than the UI reads (for training). Not cached."""
+        feed = self.feeds[key]
+        if not feed.paged:
+            return self.fetch(key)
+        content, media_type = self._get_pages(feed, pages)
+        return RawData(content, media_type, f"{key}.json")
 
     def snapshot(self, key: str) -> RawData:
         feed = self.feeds[key]

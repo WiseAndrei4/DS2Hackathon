@@ -5,16 +5,23 @@
     python scripts/train.py --no-sites          # forecasts only
     python scripts/train.py --cache-dir /path   # history recorded elsewhere (<cache-dir>/history/*.jsonl)
 
-Reads the snapshots the agent (or scripts/collect.py) recorded, one JSON line
-per snapshot in <CACHE_DIR>/history/<feed>.jsonl. Works offline: the data
-plane is not contacted when history exists. A running server picks up the new
-models on its next request; no restart needed.
+Cluj-Napoca: reads the snapshots the agent (or scripts/collect.py) recorded,
+one JSON line per snapshot in <CACHE_DIR>/history/<feed>.jsonl. Works offline:
+the data plane is not contacted when history exists.
+Murska Sobota: the provider keeps the hourly history itself, so training reads
+up to SI_TRAIN_PAGES pages of it (1000 rows each) from the data plane, one page
+at a time. A running server picks up the new models on its next request; no
+restart needed.
 
 Models:
 - forecast_<feed>.joblib: XGBoost, one regressor per horizon (15/30/60 min),
   predicting the change of bikes per station / free spaces per car park /
   public transport speed per ~1 km area. Scored on the most recent 20% of the
   history against "no change"; kept only where it beats it.
+- forecast_si_traffic.joblib / forecast_si_air.joblib: the same, 1/3/6 h
+  ahead, for vehicles per hour per traffic counter and PM10 per air station.
+- si_traffic_air_link.joblib: how PM10 follows traffic where both overlap
+  (a correlation, not a fitted model).
 - bike_sites.joblib: XGBoost regressor of station use (bikes taken + returned
   per hour) from a place's surroundings, used to rank new station sites.
   Cross-validated on the existing stations.
@@ -29,7 +36,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings  # noqa: E402
-from app.ml.engine import FEEDS, MobilityML  # noqa: E402
+from app.ml.engine import CLUJ_FEEDS, FEEDS, MobilityML  # noqa: E402
+from app.ml.forecast import hlabel  # noqa: E402
 from app.pipeline import Pipeline  # noqa: E402
 from app.sources.endpoint_source import EndpointSource  # noqa: E402
 
@@ -45,7 +53,7 @@ def build(args) -> MobilityML:
     hist = s.cache_dir / "history"
     # Training only reads the history files, so a feed without a token in .env is
     # still trained if its history exists (the placeholder token is never sent).
-    for feed in FEEDS:
+    for feed in CLUJ_FEEDS:
         if not getattr(s, f"{feed}_token") and (hist / f"{feed}.jsonl").exists():
             s = s.model_copy(update={f"{feed}_token": "offline"})
     src = EndpointSource(s)
@@ -65,8 +73,15 @@ def main() -> int:
     print(f"history: {ml.source.dir}\nmodels:  {ml.store.dir}\n")
     failed = 0
     for feed in [f.strip() for f in args.feeds.split(",") if f.strip()]:
-        snaps = len(ml.source.history(feed)) if ml.available(feed) else 0
-        print(f"== {feed} ({snaps} snapshots)")
+        if ml.is_si(feed):
+            if not ml.available(feed):
+                print(f"== {feed}: no token in .env, skipped\n")
+                continue
+            print(f"== {feed} (reading up to {ml.s.si_train_pages} pages of the provider's history)")
+            snaps = 1
+        else:
+            snaps = len(ml.source.history(feed)) if ml.available(feed) else 0
+            print(f"== {feed} ({snaps} snapshots)")
         if not snaps:
             print("   no history recorded; run scripts/collect.py (or the server) first\n")
             failed += 1
@@ -78,7 +93,7 @@ def main() -> int:
             failed += 1
             continue
         for h, m in models.items():
-            line = f"   +{h:>2} min  {m.method:<11}"
+            line = f"   +{hlabel(h):>6}  {m.method:<11}"
             if m.baseline_mae is not None:
                 line += (f" MAE {m.model_mae:.2f} vs no-change {m.baseline_mae:.2f} "
                          f"(skill {100 * (m.skill or 0):+.0f}%, train {m.train_rows}, test {m.test_rows})")
@@ -88,6 +103,20 @@ def main() -> int:
             elif m.note:
                 print(f"            {m.note}")
         print(f"   saved {ml.store.path(f'forecast_{feed}.joblib')}\n")
+
+    if ml.available("si_traffic") and ml.available("si_air"):
+        print("== Murska Sobota: how PM10 follows traffic")
+        try:
+            info = ml.train_si_link()
+            if info and info.get("r") is not None:
+                print(f"   {info['hours']} shared hours, correlation {info['r']:+.2f}; PM10 {info['pm10_busy']:.0f} µg/m³ "
+                      f"in the busiest quarter of hours, {info['pm10_quiet']:.0f} in the quietest")
+            else:
+                print(f"   the two histories overlap for {info.get('hours', 0) if info else 0} hours only; "
+                      "raise SI_TRAIN_PAGES to read further back")
+            print(f"   saved {ml.store.path('si_traffic_air_link.joblib')}\n")
+        except Exception as e:
+            print(f"   failed: {e}\n")
 
     if not args.no_sites and ml.available("bikes"):
         print("== bike station site model")

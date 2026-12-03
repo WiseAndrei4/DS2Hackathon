@@ -92,6 +92,18 @@
   .grade { font-size:14px; color:var(--muted); margin-left:6px; font-weight:400; }
   .hint { color:var(--muted); font-size:13px; margin:-4px 0 10px; }
   footer { max-width:1200px; margin:0 auto; padding:8px 24px 32px; color:var(--muted); font-size:12px; }
+  details.fold > summary { list-style:none; cursor:pointer; display:flex; align-items:baseline; gap:8px; }
+  details.fold > summary::-webkit-details-marker { display:none; }
+  details.fold > summary h2 { margin:0; }
+  details.fold > summary::before { content:"▸"; color:var(--muted); transition:transform .15s; display:inline-block; }
+  details.fold[open] > summary::before { transform:rotate(90deg); }
+  details.fold > summary .muted { font-size:12px; }
+  details.fold[open] > summary { margin-bottom:10px; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin-top:4px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+  .steps-list { margin:0; padding-left:22px; }
+  .steps-list li { padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .steps-list li:last-child { border-bottom:0; }
   .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent);
           border-radius:50%; animation:spin .8s linear infinite; vertical-align:-1px; margin-right:6px; }
   @keyframes spin { to { transform:rotate(360deg); } }
@@ -101,7 +113,8 @@
 <body>
 <header>
   <div class="brand"><h1><a href="/" id="home" title="Back to start">DS2 Insight Agent</a></h1>
-    <div class="tagline">Cluj-Napoca mobility data, cleaned, forecast and explained</div></div>
+    <div class="tagline" id="tagline">Cluj-Napoca mobility data, cleaned, forecast and explained</div></div>
+  <label id="regionbox" hidden>City <select id="region"></select></label>
   <label>Dataset <select id="ds"></select></label>
   <label>Explain for <select id="persona">
     <option value="general">Anyone</option>
@@ -113,12 +126,12 @@
   <span id="status" class="muted"></span>
 </header>
 <section id="welcome">
-  <p class="hero">What is happening on Cluj-Napoca's streets, and what should the city build next?</p>
-  <p class="lead">This agent reads the city's live bus, bike-sharing and parking feeds, checks and cleans them,
+  <p class="hero" id="hero">What is happening on Cluj-Napoca's streets, and what should the city build next?</p>
+  <p class="lead" id="lead">This agent reads the city's live bus, bike-sharing and parking feeds, checks and cleans them,
     forecasts the next hour with models trained on the recorded history, and explains it all in plain words,
     with charts and maps.</p>
   <div class="steps">
-    <div><b>1 · Pick a dataset</b>Live buses and trams, bike stations, car parks, or their recorded history.</div>
+    <div><b>1 · Pick a dataset</b><span id="step1">Live buses and trams, bike stations, car parks, or their recorded history.</span></div>
     <div><b>2 · Choose who it's for</b>Anyone, a commuter, a city officer or a data engineer: the summary adapts.</div>
     <div><b>3 · Explore</b>Read the summary, then open any explanation: right now, the next hour, what to build.</div>
   </div>
@@ -133,12 +146,14 @@
     <div id="answer"></div>
     <div id="charts"></div></section>
   <section class="card"><h2>Findings</h2><div id="insights"></div></section>
-  <section class="card"><h2>Cleaning applied</h2><div id="norm" class="scroll"></div>
-    <p><a id="dl" href="#">Download the cleaned data (CSV)</a></p></section>
+  <section class="card"><details class="fold" id="normbox" open>
+    <summary><h2>What the agent cleaned before analysing</h2><span class="muted" id="normcount"></span></summary>
+    <div id="norm" class="scroll"></div>
+    <p><a id="dl" href="#">Download the cleaned data (CSV)</a></p></details></section>
   <section class="card full"><h2>Fields in this dataset</h2><div class="scroll"><table id="profile"></table></div></section>
   <section class="card full"><h2>Unusual records</h2><div class="scroll"><table id="anoms"></table></div></section>
 </main>
-<footer>Runs entirely in this container: no external AI service. Data: Cluj-Napoca open mobility feeds via the DS2 data space.
+<footer>Runs entirely in this container: no external AI service. Data: <span id="credit">Cluj-Napoca open mobility feeds</span> via the DS2 data space.
   Map tiles © OpenStreetMap contributors.</footer>
 <div id="tip"></div>
 <script>
@@ -177,15 +192,42 @@ const KIND = {status:"Now", forecast:"Forecast", recommendation:"Suggestion", tr
 const TYPE = {timestamp:"date & time", numeric:"number", categorical:"category", identifier:"ID", geo_lat:"latitude",
   geo_lon:"longitude", text:"text", boolean:"yes / no"};
 const SEV = {critical:"serious", warning:"watch", info:"note"};
+const REGION = {
+  cluj: {name:"Cluj-Napoca", tag:"Cluj-Napoca mobility data, cleaned, forecast and explained",
+    hero:"What is happening on Cluj-Napoca's streets, and what should the city build next?",
+    lead:"This agent reads the city's live bus, bike-sharing and parking feeds, checks and cleans them, forecasts the next hour with models trained on the recorded history, and explains it all in plain words, with charts and maps.",
+    step1:"Live buses and trams, bike stations, car parks, their recorded history, or daily air quality.",
+    credit:"Cluj-Napoca open mobility and air quality feeds"},
+  murska_sobota: {name:"Murska Sobota", tag:"Murska Sobota traffic, air and bike data, cleaned, forecast and explained",
+    hero:"How much traffic, how clean is the air, and where can people ride in Murska Sobota?",
+    lead:"This agent reads the Slovenian pilot's traffic counters, air quality stations, bike hire docks and the city's street, settlement and district registers, checks and cleans them, forecasts traffic and PM10 for the next hours with models trained on the provider's hourly history, suggests what the city could build or change, and explains it all in plain words, with charts.",
+    step1:"Traffic counts, air quality, bike docking stations, streets, settlements or districts.",
+    credit:"Murska Sobota pilot datasets"},
+};
+let ALL = [];
+const regionOf = d => (d.extra || {}).region || "";
 async function load() {
   try {
-    const ds = await api("/api/datasets");
-    $("ds").innerHTML = ds.map(d => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
-    $("picks").innerHTML = ds.map(d => `<button class="pick" data-id="${esc(d.id)}"><b>${esc(d.title)}</b>
-      <span>${esc((d.description || "").split(". ")[0])}</span></button>`).join("");
-    $("picks").querySelectorAll(".pick").forEach(b => b.onclick = () => { $("ds").value = b.dataset.id; analyze(); });
-    if (!ds.length) $("status").textContent = "No datasets available yet.";
+    ALL = await api("/api/datasets");
+    const regions = [...new Set(ALL.map(regionOf))];
+    $("region").innerHTML = regions.map(r => `<option value="${esc(r)}">${esc((REGION[r] || {}).name || r || "All")}</option>`).join("");
+    $("regionbox").hidden = regions.length < 2;
+    const saved = localStorage.getItem("region");
+    if (regions.includes(saved)) $("region").value = saved;
+    showRegion();
+    if (!ALL.length) $("status").textContent = "No datasets available yet.";
   } catch (e) { $("status").textContent = "Error: " + e.message; }
+}
+function showRegion() {
+  const r = $("region").value, ds = ALL.filter(d => regionOf(d) === r), t = REGION[r];
+  localStorage.setItem("region", r);
+  if (t) { $("tagline").textContent = t.tag; $("hero").textContent = t.hero; $("lead").textContent = t.lead;
+           $("step1").textContent = t.step1; $("credit").textContent = t.credit; }
+  $("ds").innerHTML = ds.map(d => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
+  $("picks").innerHTML = ds.map(d => `<button class="pick" data-id="${esc(d.id)}"><b>${esc(d.title)}</b>
+    <span>${esc((d.description || "").split(". ")[0])}</span></button>`).join("");
+  $("picks").querySelectorAll(".pick").forEach(b => b.onclick = () => { $("ds").value = b.dataset.id; analyze(); });
+  $("out").hidden = true; $("welcome").hidden = false; $("status").textContent = "";
 }
 async function analyze() {
   const id = $("ds").value; if (!id) return;
@@ -200,7 +242,10 @@ async function analyze() {
     $("score").style.color = r.quality_score >= 80 ? "var(--ok)" : r.quality_score >= 60 ? "var(--warn)" : "var(--crit)";
     $("issues").innerHTML = r.quality_issues.map(i => `<div class="issue"><span class="sev ${i.severity}">${SEV[i.severity] || i.severity}</span>${esc(i.message)}</div>`).join("") || "<p class='muted'>No issues found.</p>";
     $("insights").innerHTML = r.insights.map(i => `<div class="insight"><b>${esc(i.title)}<span class="tag">${esc(KIND[i.kind] || i.kind.replace(/_/g, " "))}</span></b>${esc(i.detail)}</div>`).join("") || "<p class='muted'>No notable patterns.</p>";
-    $("norm").innerHTML = r.normalization.map(s => `<div class="issue"><b>${esc(s.column)}</b>: ${esc(s.detail)}</div>`).join("") || "<p class='muted'>Nothing to clean.</p>";
+    $("normcount").textContent = r.normalization.length ? `${r.normalization.length} step${r.normalization.length > 1 ? "s" : ""} · click to ${$("normbox").open ? "hide" : "show"}` : "";
+    $("norm").innerHTML = r.normalization.length
+      ? `<ol class="steps-list">${r.normalization.map(s => `<li><b>${esc(s.column === "*" ? "all fields" : s.column)}</b>: ${esc(s.detail)}</li>`).join("")}</ol>`
+      : "<p class='muted'>Nothing to clean.</p>";
     $("dl").href = `/api/datasets/${encodeURIComponent(id)}/normalized.csv`;
     table($("profile"), r.profile.map(p => ({field:p.label, "what it is":TYPE[p.semantic_type] || p.semantic_type, unit:p.unit||"",
       "missing %":p.missing_pct, "different values":p.unique,
@@ -213,7 +258,8 @@ async function analyze() {
     }));
     $("status").textContent = `${r.rows.toLocaleString()} rows · ${r.columns} fields`;
     await loadTopics(id);
-    const first = $("topics").querySelector("button"); if (first) explain(first);
+    const first = $("topics").querySelector('button[data-t="now"]') || $("topics").querySelector("button");
+    if (first) explain(first);
   } catch (e) { $("status").textContent = "Error: " + e.message; }
   $("go").disabled = false;
 }
@@ -296,9 +342,11 @@ function line(el, c) {
     g += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${s.values.map((v, i) => v == null ? "" : X(i) + "," + Y(v)).join(" ")}"/>`;
     s.values.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i)}" cy="${Y(v)}" r="${n > 40 ? 2 : 4}" fill="${col}" stroke="var(--card)" stroke-width="2"/>
       <rect x="${X(i) - (W - L - R) / Math.max(n, 2) / 2}" y="${T}" width="${(W - L - R) / Math.max(n, 2)}" height="${H - T - B}" fill="transparent"
-        data-tip="${esc(`<b>${esc(c.x[i])}</b><br>${num(v)} ${esc(c.unit)}`)}"/>`; });
+        data-tip="${esc(`<b>${esc(c.x[i])}</b><br>${c.series.length > 1 ? esc(s.name) + ": " : ""}${num(v)} ${esc(c.unit)}`)}"/>`; });
   });
-  el.innerHTML = `<svg class="line" viewBox="0 0 ${W} ${H}" width="100%">${g}</svg>`;
+  const legend = c.series.length > 1 ? `<div class="legend">` + c.series.map((s, si) =>
+    `<span><i style="background:${color(si + 1)}"></i>${esc(s.name)}</span>`).join("") + `</div>` : "";
+  el.innerHTML = `<svg class="line" viewBox="0 0 ${W} ${H}" width="100%">${g}</svg>` + legend;
 }
 function map(el, c) {
   const layers = c.layers.filter(l => l.points.length);
@@ -334,6 +382,12 @@ function svgMap(el, layers, radius) { // offline fallback: plain scatter of long
     `</svg><div class="note">Map tiles could not load (offline); points are drawn by longitude and latitude.</div>`;
 }
 $("go").onclick = analyze;
+$("region").onchange = showRegion;
+$("normbox").open = localStorage.getItem("cleaningOpen") !== "0";
+$("normbox").addEventListener("toggle", () => {
+  localStorage.setItem("cleaningOpen", $("normbox").open ? "1" : "0");
+  $("normcount").textContent = $("normcount").textContent.replace(/click to \w+/, "click to " + ($("normbox").open ? "hide" : "show"));
+});
 $("persona").onchange = () => { if (!$("out").hidden) analyze(); };
 $("home").onclick = e => { e.preventDefault(); location.reload(); };
 load();

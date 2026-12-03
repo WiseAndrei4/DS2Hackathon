@@ -17,7 +17,7 @@ import pytest
 from app.explain.qa import QA, classify, horizon, match_name, route_of
 from app.ml import traffic
 from app.ml import forecast as fc
-from app.ml.engine import FEEDS, MobilityML
+from app.ml.engine import CLUJ_FEEDS, MobilityML
 from app.config import Settings
 from app.pipeline import Pipeline
 from app.sources.endpoint_source import EndpointSource
@@ -89,7 +89,7 @@ def env(tmp_path_factory):
                 t = START + k * STEP
                 fh.write(json.dumps({"t": t.isoformat(timespec="seconds"), "data": fn(t)}) + "\n")
     trainer = MobilityML(s, src, p)
-    for feed in FEEDS:
+    for feed in CLUJ_FEEDS:
         trainer.train_forecast(feed)
     trainer.train_site()
     ml = MobilityML(s, src, p)  # a fresh "server": it only loads what was saved

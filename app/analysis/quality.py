@@ -45,10 +45,10 @@ def check(df: pd.DataFrame, prof: list[ColumnProfile], optional: set[str] | froz
 
     opt = [p for p in prof if p.name in optional]
     if opt:
-        filled = int(df[[p.name for p in opt]].notna().any(axis=1).sum())
+        fill = ", ".join(f"{p.label} {100 * df[p.name].notna().mean():.0f}%" for p in opt[:6])
         issues.append(QualityIssue(severity="info", check="optional_fields", message=(
-            f"{len(opt)} optional fields ({', '.join(p.label for p in opt[:4])}{'...' if len(opt) > 4 else ''}) "
-            f"are only filled for {filled} of {n} records. That is expected, not an error.")))
+            f"{len(opt)} optional fields are filled only for some records ({fill}{', ...' if len(opt) > 6 else ''}). "
+            "That is expected, not an error.")))
 
     for p in prof:
         s = df[p.name]

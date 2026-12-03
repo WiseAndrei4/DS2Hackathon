@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.connector.edc_client import ConnectorError
 from app.explain.qa import QA
 from app.explain.topics import Explainer
-from app.ml.engine import FEEDS, MobilityML
+from app.ml.engine import CLUJ_FEEDS, FEEDS, MobilityML
 from app.models import AnalyzeRequest, AskRequest, AskResponse, ExplainRequest, DatasetInfo, Forecast, Plan, Report
 from app.pipeline import Pipeline
 from app.sources.connector_source import ConnectorSource
@@ -46,7 +46,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="DS2 Insight Agent", version="0.3.0", lifespan=lifespan,
-              description="Turns the Cluj-Napoca mobility feeds into forecasts, planning recommendations and "
+              description="Turns the Cluj-Napoca (RO) and Murska Sobota (SI) pilot datasets into forecasts, planning recommendations and "
                           "explanations people understand. All models run in this container.")
 STATIC = Path(__file__).parent / "static"
 
@@ -103,17 +103,23 @@ def explain(dataset_id: str, req: ExplainRequest):
 
 @app.get("/api/forecast/{feed}", response_model=Forecast)
 def forecast(feed: str):
-    """XGBoost forecasts for the next 15/30/60 min: bikes per station, free spaces per car park,
-    public transport speed per area. Each horizon has a model card with its measured error."""
+    """XGBoost forecasts. Cluj-Napoca, 15/30/60 min ahead: bikes per station, free spaces per car park,
+    public transport speed per area. Murska Sobota, 1/3/6 h ahead: vehicles per hour per traffic counter
+    (si_traffic), PM10 per air station (si_air). Each horizon has a model card with its measured error."""
     if feed not in FEEDS:
         raise HTTPException(404, f"unknown feed {feed!r}; one of {list(FEEDS)}")
     return _handle(lambda: ml.forecast(feed))
 
 
 @app.get("/api/plan", response_model=Plan)
-def plan():
-    """Where new bike stations, bus/bike lanes and mobility hubs should go, and which stations to rebalance."""
-    if not ml.feeds:
+def plan(region: str = "cluj"):
+    """What the city could build or change. cluj: new bike stations, bus/bike lanes, mobility hubs, stations to
+    rebalance. murska_sobota: bike stations for settlements without one, rush-hour and clean-air measures."""
+    if region == "murska_sobota":
+        if not any(k.startswith("si_") for k in getattr(source, "feeds", {})):
+            raise HTTPException(400, "planning needs the Murska Sobota feeds (SI_*_TOKEN)")
+        return _handle(ml.plan_si)
+    if not any(f in ml.feeds for f in CLUJ_FEEDS):
         raise HTTPException(400, "planning needs DATA_SOURCE=endpoints with the Cluj feeds")
     return _handle(ml.plan)
 
@@ -129,7 +135,7 @@ def ml_train(feeds: str | None = None, sites: bool = True):
     """Fit the models on the history this container recorded and save them to MODEL_DIR.
     Same as `python scripts/train.py`, for a deployed agent. Runs only when called."""
     if not ml.feeds:
-        raise HTTPException(400, "training needs DATA_SOURCE=endpoints with the Cluj feeds")
+        raise HTTPException(400, "training needs DATA_SOURCE=endpoints with the Cluj or Murska Sobota feeds")
     out: dict = {}
     for feed in (feeds.split(",") if feeds else ml.feeds):
         if feed not in FEEDS:
@@ -139,6 +145,11 @@ def ml_train(feeds: str | None = None, sites: bool = True):
                              "note": m.note} for h, m in ml.train_forecast(feed).items()}
         except (KeyError, ValueError, ConnectorError) as e:
             out[feed] = {"error": str(e)}
+    if ml.available("si_traffic") and ml.available("si_air") and (not feeds or "si_air" in feeds):
+        try:
+            out["si_traffic_air_link"] = ml.train_si_link()
+        except (KeyError, ValueError, ConnectorError) as e:
+            out["si_traffic_air_link"] = {"error": str(e)}
     if sites and ml.available("bikes"):
         try:
             card = ml.train_site()

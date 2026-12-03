@@ -129,7 +129,10 @@ def _try_datetime(s: pd.Series, name: str) -> pd.Series | None:
         if (b > 12).sum() > (a > 12).sum():
             dayfirst = False
     for df_ in (dayfirst, not dayfirst):
-        dt = pd.to_datetime(s, errors="coerce", dayfirst=df_, format="mixed")
+        try:
+            dt = pd.to_datetime(s, errors="coerce", dayfirst=df_, format="mixed")
+        except ValueError:  # offsets that change with summer time (+03:00 / +02:00): one UTC axis
+            dt = pd.to_datetime(s, errors="coerce", dayfirst=df_, format="mixed", utc=True)
         if dt.notna().mean() >= 0.9 * s.notna().mean():
             return dt
     return None

@@ -351,16 +351,18 @@ class QA:
 
     @staticmethod
     def _method_line(f, h: int = 30) -> str:
+        from app.ml.forecast import hlabel
         m = next((m for m in f.models if m.horizon_min == h), None)
         if not m:
             return ""
+        at = hlabel(h)
         if m.method == "xgboost":
             if m.mae is None or m.skill is None:
-                return f"_Model forecast at {h} min; the history is still too short to measure its error._"
+                return f"_Model forecast at {at}; the history is still too short to measure its error._"
             vs = (f"{100 * m.skill:.0f}% better than assuming no change" if m.skill > 0
                   else f"assuming no change scored {fmt(m.baseline_mae)} on the same short history")
-            return f"_Model forecast, typical error ±{fmt(m.mae)} {m.unit} at {h} min ({vs})._"
-        return f"_No usable model for {h} min ({m.note}); this assumes no change._"
+            return f"_Model forecast, typical error ±{fmt(m.mae)} {m.unit} at {at} ({vs})._"
+        return f"_No usable model for {at} ({m.note}); this assumes no change._"
 
     def _forecast_answer(self, feed, q, calls, word):
         f = self.ml.forecast(feed)

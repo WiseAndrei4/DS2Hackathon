@@ -48,6 +48,15 @@ class Spec:
     hi: float | None = None          # fixed upper bound
     static: list[str] = field(default_factory=list)
     exog: list[str] = field(default_factory=list)
+    horizons: tuple[int, ...] = HORIZONS  # minutes ahead (hourly feeds forecast hours ahead)
+    lags: tuple[int, ...] = LAGS          # minutes back
+    per_series_latest: int = 0            # >0: forecast each series from its own newest row if within this
+                                          # many minutes of the newest overall (sensors that report unevenly)
+
+
+def hlabel(minutes: int) -> str:
+    """15 -> '15 min', 60 -> '1 h', 1440 -> '24 h'."""
+    return f"{minutes // 60} h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes} min"
 
 
 @dataclass
@@ -86,7 +95,7 @@ def features(panel: pd.DataFrame, spec: Spec, categories: list) -> pd.DataFrame:
     tol = max(_poll_step(panel) * 0.6, pd.Timedelta(minutes=2))
     X = pd.DataFrame(index=panel.index)
     X["now"] = panel[spec.y]
-    for lag in LAGS:
+    for lag in spec.lags:
         X[f"change_last_{lag}min"] = panel[spec.y] - _at_offset(panel, spec, -lag, tol, f"lag{lag}")
     local = panel[T].dt.tz_convert(LOCAL_TZ)
     hour = local.dt.hour + local.dt.minute / 60
@@ -136,7 +145,7 @@ def train_horizon(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec, horizon: int
     Xs, delta, t = X[ok], (future - X["now"])[ok], panel.loc[ok, T]
     hm = HorizonModel(horizon=horizon, method="persistence")
     if len(Xs) < min_rows:
-        hm.note = f"needs {min_rows} examples with a known value {horizon} min later, has {len(Xs)}"
+        hm.note = f"needs {min_rows} examples with a known value {hlabel(horizon)} later, has {len(Xs)}"
         return hm
 
     # time-ordered holdout: train on the past, score on the most recent 20%
@@ -150,9 +159,9 @@ def train_horizon(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec, horizon: int
             hm.method, hm.model, hm.train_rows = "xgboost", final, len(Xs)
             hm.top_features = _importance(final, list(Xs.columns))
             hm.note = (f"trained on all {len(Xs)} examples; the history is too short to keep a test period "
-                       f"for {horizon} min, so its error is not measured yet")
+                       f"for {hlabel(horizon)}, so its error is not measured yet")
             return hm
-        hm.note = f"history too short to hold out a test period for {horizon} min ({len(Xs)} examples)"
+        hm.note = f"history too short to hold out a test period for {hlabel(horizon)} ({len(Xs)} examples)"
         return hm
     m = _new_model(int(train.sum()))
     m.fit(Xs[train], delta[train])
@@ -183,7 +192,11 @@ def predict_latest(panel: pd.DataFrame, X: pd.DataFrame, spec: Spec,
                    models: dict[int, HorizonModel]) -> pd.DataFrame:
     """Forecast every series from its most recent snapshot."""
     last = panel[T].max()
-    rows = panel[T] == last
+    if spec.per_series_latest:
+        own = panel.groupby(spec.entity)[T].transform("max")
+        rows = (panel[T] == own) & (own >= last - pd.Timedelta(minutes=spec.per_series_latest))
+    else:
+        rows = panel[T] == last
     Xl, pl = X[rows], panel[rows]
     out = pd.DataFrame({"entity": pl[spec.entity].astype(str).values, "now": Xl["now"].values,
                         "at": last}, index=pl.index)
@@ -208,7 +221,7 @@ def train_all(panel: pd.DataFrame, spec: Spec, use: str = "always",
     cats = sorted(panel[spec.entity].astype(str).unique())
     X = features(panel, spec, cats)
     models = {}
-    for h in HORIZONS:
+    for h in spec.horizons:
         try:
             models[h] = train_horizon(panel, X, spec, h, use, min_rows)
         except Exception as e:  # a failed horizon must not take the whole forecast down
@@ -217,9 +230,9 @@ def train_all(panel: pd.DataFrame, spec: Spec, use: str = "always",
     return models, cats
 
 
-def untrained(why: str) -> dict[int, HorizonModel]:
+def untrained(why: str, horizons: tuple[int, ...] = HORIZONS) -> dict[int, HorizonModel]:
     """'No change' for every horizon, with the reason on the model card."""
-    return {h: HorizonModel(horizon=h, method="persistence", note=why) for h in HORIZONS}
+    return {h: HorizonModel(horizon=h, method="persistence", note=why) for h in horizons}
 
 
 def predict(panel: pd.DataFrame, spec: Spec, models: dict[int, HorizonModel], cats: list[str]) -> pd.DataFrame:

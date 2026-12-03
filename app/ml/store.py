@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 FORECAST = "forecast_{feed}.joblib"
 SITES = "bike_sites.joblib"
+SI_LINK = "si_traffic_air_link.joblib"
 
 
 class ModelStore:

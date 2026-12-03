@@ -107,7 +107,8 @@ if [ "$PACKAGE" = 1 ]; then
   trap 'rm -rf "$BUILD"' EXIT
   cp -r chart/$AGENT "$BUILD/$AGENT"
   "$PY" - "$BUILD/$AGENT/values.yaml" "dist/$AGENT.zip" "$BUILD" "$AGENT" \
-      VEHICLES_TOKEN BIKES_TOKEN PARKING_TOKEN DATAPLANE_URL <<'EOF'
+      VEHICLES_TOKEN BIKES_TOKEN PARKING_TOKEN AIR_TOKEN DATAPLANE_URL SI_DATAPLANE_URL \
+      SI_TRAFFIC_TOKEN SI_AIR_TOKEN SI_BIKES_TOKEN SI_STREETS_TOKEN SI_DISTRICTS_TOKEN SI_SETTLEMENTS_TOKEN SI_GEO_TOKEN <<'EOF'
 import os, re, sys, zipfile
 from pathlib import Path
 values, zip_path, build, agent, keys = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5:]

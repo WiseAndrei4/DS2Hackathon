@@ -13,6 +13,7 @@ from collections import defaultdict
 from app.analysis.insights import fmt
 from app.explain.charts import Charts
 from app.explain.qa import method_words
+from app.explain.regional import Regional
 from app.models import AskResponse, Report
 
 TYPE_WORDS = {
@@ -59,18 +60,31 @@ class Explainer:
         self.qa = qa  # reuses the computations in QA for the live-feed topics
         self.ml = qa.ml
         self.charts = Charts(qa.pipeline, qa.ml)
+        self.regional = Regional(qa.pipeline, qa.ml)
 
     def feed_of(self, dataset_id: str) -> str | None:
         feed = dataset_id.removesuffix("@history")
         return feed if self.ml.available(feed) else None
 
     def topics(self, dataset_id: str) -> list[dict]:
+        key = dataset_id.removesuffix("@history")
+        if self.regional.handles(key):
+            extra = self.regional.topics(key)
+            return [{"id": k, "label": extra.get(k) or label} for k, (label, needs) in TOPICS.items()
+                    if not needs or k in extra]
         live = self.feed_of(dataset_id) is not None
         return [{"id": k, "label": label} for k, (label, needs) in TOPICS.items() if live or not needs]
 
     def explain(self, topic: str, dataset_id: str, report: Report) -> AskResponse:
         if topic not in TOPICS:
             raise KeyError(topic)
+        key = dataset_id.removesuffix("@history")
+        if TOPICS[topic][1] and self.regional.handles(key):
+            if topic not in self.regional.topics(key):
+                return AskResponse(answer="This explanation is not available for this dataset.", source="rules")
+            text, charts = self.regional.explain(topic, key, report)
+            return AskResponse(answer=text, source="ml", charts=charts,
+                               tool_calls=[{"tool": "explain", "input": {"topic": topic}}])
         feed = self.feed_of(dataset_id)
         if TOPICS[topic][1] and not feed:
             return AskResponse(answer="This explanation needs one of the live Cluj feeds (bikes, parking, vehicles); "
@@ -87,9 +101,9 @@ class Explainer:
         if d.description:
             out.append(d.description)
         where = {"local": "a file shipped with this agent", "connector": "a DS2 data-space connector transfer",
-                 "endpoints": "the live Cluj-Napoca open-data feeds"}.get(d.source, d.source)
-        out.append(f"It comes from {where}. It has **{r.rows:,} records** (rows) and **{r.columns} fields** (columns). "
-                   "Each row is one observation; each field is one thing recorded about it.")
+                 "endpoints": f"the {d.extra.get('region_name', 'Cluj-Napoca, Romania')} pilot on the DS2 data plane"
+                 }.get(d.source, d.source)
+        out.append(f"It comes from {where}.")
         ts = [p for p in r.profile if p.semantic_type == "timestamp"]
         if ts and ts[0].stats.get("min"):
             s = ts[0].stats
@@ -103,7 +117,7 @@ class Explainer:
         groups = defaultdict(list)
         for p in r.profile:
             groups[p.semantic_type].append(p.label + (f" ({p.unit})" if p.unit else ""))
-        out.append("\n**What it records**")
+        out.append(f"\n**What it records** ({r.rows:,} records)")
         for t, names in groups.items():
             out.append(f"- {TYPE_WORDS.get(t, t).capitalize()}: {', '.join(names)}")
         if any(t in groups for t in ("geo_lat", "geo_lon")):

@@ -204,6 +204,8 @@ def extract(df: pd.DataFrame, prof: list[ColumnProfile], contamination: float,
     seen" values, not a time axis, so trend and seasonality are skipped."""
     anomalies, a_ins = detect_anomalies(df, prof, contamination)
     timeline = [] if df.attrs.get("snapshot") else trends(df, prof) + seasonality(df, prof)
+    given = {i.kind for i in extra or []}  # a domain finding of the same kind says it better
+    timeline = [i for i in timeline if i.kind not in given]
     ins = (extra or []) + a_ins + timeline + correlations(df, prof) + segments(df, prof)
     ins.sort(key=lambda i: -i.score)
     return ins, anomalies

@@ -45,7 +45,13 @@ class Pipeline:
             hit = self._frames.get(dataset_id)
             if hit and self._fresh(dataset_id, hit[0]):
                 return hit[1]
-        raw = self.source.fetch(dataset_id)
+        df = self.build(self.source.fetch(dataset_id))
+        with self._lock:
+            self._frames[dataset_id] = (time.time(), df)
+        return df
+
+    def build(self, raw) -> pd.DataFrame:
+        """Parse, normalize and apply the matching domain to raw data (no caching)."""
         df = to_dataframe(raw, self.s.max_rows)
         dom = domain.detect(df.columns)
         df, units, steps = normalize.normalize(df)
@@ -53,8 +59,6 @@ class Pipeline:
             df = domain.apply(df, dom, units, steps)
         df.attrs["units"] = units
         df.attrs["normalization"] = steps
-        with self._lock:
-            self._frames[dataset_id] = (time.time(), df)
         return df
 
     def analyze(self, dataset_id: str, persona: str = "general") -> Report:

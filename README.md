@@ -47,8 +47,21 @@ DATAPLANE_URL=https://ds2dataplane.idt.transilvaniait.ro/api/public
 VEHICLES_TOKEN=...
 BIKES_TOKEN=...
 PARKING_TOKEN=...
+AIR_TOKEN=...               # daily PM10 for the city (the 4th Cluj token)
 CACHE_DIR=data/cache        # where recorded history is kept (survives reboots)
+
+# Murska Sobota, Slovenia (optional; its own data plane, same token scheme)
+SI_DATAPLANE_URL=https://ds2dataplane.ds2b.murska-sobota.si/api/public
+SI_TRAFFIC_TOKEN=...
+SI_AIR_TOKEN=...
+SI_BIKES_TOKEN=...
+SI_STREETS_TOKEN=...
+SI_DISTRICTS_TOKEN=...
+SI_SETTLEMENTS_TOKEN=...
+SI_GEO_TOKEN=...
 ```
+
+Any token left out just hides that dataset.
 
 `.env` is ignored by git, so the tokens never get committed.
 
@@ -93,6 +106,24 @@ Useful variations:
 | Public transport traffic by area (history) | vehicles and speed per ~1 km area, over the recorded snapshots |
 | Bike-sharing stations (live / history) | bikes and free docks at each of ~40 stations |
 | Car parks (live / history) | free spaces, occupancy and cars in/out at each car park |
+| Air quality (Cluj-Napoca) | daily PM10 for the city as a whole: index band, EU limit and WHO guideline days, trend, weekday pattern |
+
+**Switch city.** When the Slovenian tokens are set, a *City* menu appears in the header and swaps between
+Cluj-Napoca and Murska Sobota (the choice is remembered). Murska Sobota's datasets:
+
+| Dataset | What it is |
+|---|---|
+| Traffic counts | vehicles per hour at each traffic counter (the newest `SI_MAX_PAGES` × `SI_PAGE_SIZE` rows of the provider's history): the newest hours against the usual for that weekday and hour, rush hours, weekday vs weekend, week-on-week trend; forecast 1/3/6 h ahead |
+| Air quality | PM1, PM10, PM2.5, O₃ and NO₂ per station on the European Air Quality Index with health advice, EU limit and WHO guideline days, daily pattern, dirtiest stations; PM10 forecast 1/3/6 h ahead. Readings above 1000 µg/m³ are dropped as sensor faults |
+| Bike hire docking stations | stations and docks by municipality, and which settlements of Murska Sobota have one |
+| Streets, Settlements, City districts | the registers joined with the bike stations: which settlements the bike network reaches, street types, villages with house numbers only |
+| Geo entities | listed, but the provider publishes no data for it yet (so there are no maps for Murska Sobota) |
+
+The provider keeps these as hourly histories or reference lists, so nothing is recorded: the forecasts train on
+the provider's own history (`scripts/train.py` reads `SI_TRAIN_PAGES` pages). *What the city could build or change*
+suggests bike docking stations for the settlements without one, rush-hour measures at the counters with the
+sharpest peaks and clean-air measures at the stations that break the EU PM10 limit most often, and measures how
+PM10 follows traffic where the two histories overlap.
 
 **Choose who it's for.** *Explain for* changes which findings the summary puts first:
 - *Anyone*: the general picture
@@ -118,7 +149,7 @@ Useful variations:
   | What the city could build or change | a map of suggested bike stations, bus/bike lanes, new stops and mobility hubs over what exists today, plus a speed map |
   | How the forecasts work | each model's error compared with "no change", and what it looks at most |
 
-- **Findings**, **Cleaning applied** (with a download of the cleaned data as CSV), **Fields in this dataset** and **Unusual records** sit below.
+- **Findings**, **What the agent cleaned before analysing** (a numbered list of every cleaning step, with a download of the cleaned data as CSV; click its heading to hide or show it, the choice is remembered), **Fields in this dataset** and **Unusual records** sit below.
 
 Click **DS2 Insight Agent** in the top-left corner to go back to the home screen.
 
@@ -221,6 +252,10 @@ The four hackathon themes map onto this code:
 |---|---|---|
 | `DATA_SOURCE` | `endpoints` | `endpoints` (Cluj feeds), `connector` (EDC), `local` (files in `samples/`) |
 | `DATAPLANE_URL`, `VEHICLES_TOKEN`, `BIKES_TOKEN`, `PARKING_TOKEN` | | data plane access for `endpoints` |
+| `SI_DATAPLANE_URL`, `SI_TRAFFIC_TOKEN`, `SI_AIR_TOKEN`, `SI_BIKES_TOKEN`, `SI_STREETS_TOKEN`, `SI_DISTRICTS_TOKEN`, `SI_SETTLEMENTS_TOKEN`, `SI_GEO_TOKEN` | | Murska Sobota (Slovenia) pilot, optional |
+| `SI_PAGE_SIZE`, `SI_MAX_PAGES` | `1000`, `5` | how much of the Slovenian traffic and air history the app reads (newest first) |
+| `SI_TRAIN_PAGES` | `30` | how much of it training reads (traffic ~14 days a page, air ~3 days a page) |
+| `AIR_TOKEN` | | Cluj-Napoca daily air quality |
 | `POLL_INTERVAL_S` | `300` | seconds between recorded snapshots; `0` = don't record |
 | `CACHE_DIR` | `/tmp/ds2insight-cache` | recorded history; set `data/cache` to keep it |
 | `MODEL_DIR` | `models` | where trained models are saved and loaded |

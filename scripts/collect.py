@@ -32,6 +32,7 @@ def main() -> int:
     if args.cache_dir:
         s = s.model_copy(update={"cache_dir": Path(args.cache_dir)})
     src = EndpointSource(s)
+    src.feeds = {k: f for k, f in src.feeds.items() if f.history}  # only the live Cluj feeds are recorded
     if not src.feeds:
         print("no feed tokens: set VEHICLES_TOKEN, BIKES_TOKEN, PARKING_TOKEN in .env", file=sys.stderr)
         return 1

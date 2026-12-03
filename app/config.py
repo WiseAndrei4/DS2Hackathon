@@ -14,7 +14,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # --- Data source ---------------------------------------------------------
-    # "endpoints" -> the three Cluj-Napoca feeds on the hackathon data plane (default)
+    # "endpoints" -> the pilot feeds on the hackathon data planes: Cluj-Napoca (RO)
+    #                and Murska Sobota (SI) (default)
     # "connector" -> pull data through the DS2 (Eclipse EDC) connector
     # "local"     -> read files from SAMPLES_DIR (offline development)
     data_source: str = "endpoints"
@@ -42,6 +43,24 @@ class Settings(BaseSettings):
     vehicles_token: str | None = None   # live public transport vehicle positions
     bikes_token: str | None = None      # bike-sharing stations
     parking_token: str | None = None    # car park occupancy
+    air_token: str | None = None        # daily PM10, city average (a history the provider keeps)
+    # Slovenia pilot: Murska Sobota, on its own data plane. These datasets are
+    # historical (hourly) or reference lists, not live snapshots, so no history is
+    # recorded for them. Paged feeds are read newest first, SI_PAGE_SIZE rows per
+    # page (the provider allows up to 1000), SI_MAX_PAGES pages at most.
+    si_dataplane_url: str = "https://ds2dataplane.ds2b.murska-sobota.si/api/public"
+    si_traffic_token: str | None = None      # traffic counts per counter, hourly
+    si_air_token: str | None = None          # air quality per station (PM, O3, NO2)
+    si_geo_token: str | None = None          # geo entities (the provider returned no data as of 2026-12-03)
+    si_bikes_token: str | None = None        # bike hire docking stations
+    si_streets_token: str | None = None      # streets and the settlement they belong to
+    si_districts_token: str | None = None    # city districts
+    si_settlements_token: str | None = None  # settlements of the municipality
+    si_page_size: int = 1000
+    si_max_pages: int = 5
+    # Training (scripts/train.py) reads deeper: up to this many pages per feed
+    # (traffic: ~14 days per page, air: ~3 days per page).
+    si_train_pages: int = 30
     endpoint_timeout_s: float = 30.0
     live_ttl_s: float = 60.0            # how long a live snapshot is reused
     poll_interval_s: float = 300.0      # background snapshots for history; 0 = off

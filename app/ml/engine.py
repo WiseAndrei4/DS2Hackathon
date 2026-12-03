@@ -23,15 +23,19 @@ from app.analysis.insights import fmt
 from app.config import Settings
 from app.connector.edc_client import ConnectorError
 from app.ml import forecast as fc
-from app.ml import planning, traffic
+from app.ml import murska, planning, traffic
 from app.ml.geo import describe_place, osm_link
-from app.ml.store import FORECAST, SITES, ModelStore
+from app.ml.store import FORECAST, SI_LINK, SITES, ModelStore
 from app.models import Forecast, Insight, ModelCard, Plan, Prediction, Recommendation
 
 log = logging.getLogger(__name__)
 RETRAIN_MIN = 30
 NO_MODEL = "no trained model yet (train it with ./run.sh or scripts/train.py)"
-FEEDS = ("bikes", "parking", "vehicles")
+CLUJ_FEEDS = ("bikes", "parking", "vehicles")
+SI_FEEDS = ("si_traffic", "si_air")       # Murska Sobota: hourly histories kept by the provider
+FEEDS = CLUJ_FEEDS + SI_FEEDS
+SI_HORIZONS = (60, 180, 360)
+SI_LAGS = (60, 180, 1440)                  # 1440: the same hour yesterday
 
 SPECS = {
     "bikes": fc.Spec(feed="bikes", entity="station_id", y="bikes_available", label="bikes available",
@@ -41,7 +45,12 @@ SPECS = {
                                              "net_inflow_15min"]),
     "vehicles": fc.Spec(feed="vehicles", entity="cell", y="mean_speed", label="average public transport speed",
                         unit="km/h", hi=80, exog=["vehicles", "moving", "routes"]),
+    "si_traffic": fc.Spec(feed="si_traffic", entity="counter_id", y="vehicles", label="vehicles per hour",
+                          unit="vehicles/h", horizons=SI_HORIZONS, lags=SI_LAGS),
+    "si_air": fc.Spec(feed="si_air", entity="station_id", y="pm10", label="PM10", unit="µg/m³", hi=1000,
+                      horizons=SI_HORIZONS, lags=SI_LAGS, per_series_latest=360),
 }
+SI_AGG = {"si_traffic": "sum", "si_air": "mean"}
 FEATURE_WORDS = {
     "now": "the value now", "hour_sin": "time of day", "hour_cos": "time of day", "dow_sin": "day of week",
     "dow_cos": "day of week", "weekend": "weekend", "series": "which station / car park / area",
@@ -54,11 +63,15 @@ FEATURE_WORDS = {
 }
 
 
+def _change_words(f: str) -> str:
+    m = int(f.split("_")[2].removesuffix("min"))
+    return "change since the same hour yesterday" if m == 1440 else f"how it changed in the last {fc.hlabel(m)}"
+
+
 def words(features: list[str]) -> list[str]:
     out = []
     for f in features:
-        w = FEATURE_WORDS.get(f) or (f"how it changed in the last {f.split('_')[2]}" if f.startswith("change_last")
-                                     else f.replace("_", " "))
+        w = FEATURE_WORDS.get(f) or (_change_words(f) if f.startswith("change_last") else f.replace("_", " "))
         if w not in out:
             out.append(w)
     return out
@@ -73,6 +86,8 @@ class MobilityML:
         self._auto: dict[str, tuple[float, int]] = {}  # ML_AUTO_TRAIN: feed -> (trained_at, snapshots)
         self._forecasts: dict[str, tuple[int, float, Forecast]] = {}  # feed -> (snapshots, made_at, result)
         self._plan: tuple[float, Plan] | None = None
+        self._si_plan: tuple[float, Plan] | None = None
+        self._deep: dict[str, pd.DataFrame] = {}  # deeper SI history read for training
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ availability
@@ -83,6 +98,23 @@ class MobilityML:
 
     def available(self, feed: str) -> bool:
         return feed in self.feeds
+
+    @staticmethod
+    def is_si(feed: str) -> bool:
+        return feed in SI_FEEDS
+
+    def horizons(self, feed: str) -> tuple[int, ...]:
+        return SPECS[feed].horizons
+
+    def mid_horizon(self, feed: str) -> int:
+        hs = self.horizons(feed)
+        return hs[len(hs) // 2]
+
+    def _history_len(self, feed: str, panel: pd.DataFrame | None = None) -> int:
+        """Recorded snapshots (Cluj) or hours of provider history read (Murska Sobota)."""
+        if self.is_si(feed):
+            return int(panel["snapshot_at"].nunique()) if panel is not None and len(panel) else 0
+        return len(self.source.history(feed))
 
     def _frame(self, dataset_id: str) -> pd.DataFrame | None:
         try:
@@ -108,7 +140,12 @@ class MobilityML:
             df[c] = pd.to_numeric(df[c], errors="coerce")
         return df
 
-    def panel(self, feed: str) -> pd.DataFrame | None:
+    def panel(self, feed: str, frame: pd.DataFrame | None = None) -> pd.DataFrame | None:
+        if self.is_si(feed):
+            df = self._frame(feed) if frame is None else frame
+            spec = SPECS[feed]
+            p = murska.hourly(df, spec.entity, spec.y, SI_AGG[feed])
+            return p if len(p) else None
         if feed == "vehicles":
             df = self.traffic_history()
             if df.empty:
@@ -130,6 +167,10 @@ class MobilityML:
     def _names(self, feed: str, panel: pd.DataFrame) -> dict[str, tuple[str, float, float]]:
         last = panel[panel["snapshot_at"] == panel["snapshot_at"].max()]
         ent = SPECS[feed].entity
+        if self.is_si(feed):
+            last = panel.drop_duplicates(ent)
+            word = "Counter" if feed == "si_traffic" else "Air station"
+            return {str(e): (f"{word} {e}", None, None) for e in last[ent].astype(str)}
         if feed == "vehicles":
             marks = self.landmarks()
             return {str(r[ent]): ("Area " + describe_place(r["latitude"], r["longitude"], marks),
@@ -154,11 +195,13 @@ class MobilityML:
             raise KeyError(feed)
         spec = SPECS[feed]
         with self._lock:
-            snaps = len(self.source.history(feed))
+            panel = self.panel(feed) if self.is_si(feed) else None
+            snaps = self._history_len(feed, panel)
             hit = self._forecasts.get(feed)
             if hit and hit[0] == snaps and time.time() - hit[1] < self.s.live_ttl_s:
                 return hit[2]
-            panel = self.panel(feed)
+            if not self.is_si(feed):
+                panel = self.panel(feed)
             if panel is None or panel.empty:
                 res = Forecast(feed=feed, target=spec.label, unit=spec.unit, history_snapshots=snaps,
                                insights=[self._collecting(feed, snaps, 0.0)])
@@ -179,11 +222,11 @@ class MobilityML:
             stale = not saved or not last or time.time() - last[0] > RETRAIN_MIN * 60 or (
                 not any(m.model is not None for m in saved["models"].values()) and snaps != last[1])
             if stale:
-                self.train_forecast(feed, panel)
+                self.train_forecast(feed, None if self.is_si(feed) else panel)
         saved = self.store.load(FORECAST.format(feed=feed))
         if saved:
             return saved["models"], saved["cats"], saved.get("saved_at")
-        return fc.untrained(NO_MODEL), [], None
+        return fc.untrained(NO_MODEL, SPECS[feed].horizons), [], None
 
     # ------------------------------------------------------------------ training (explicit)
 
@@ -191,10 +234,13 @@ class MobilityML:
         """Fit the 15/30/60 min models of one feed on its recorded history and save them."""
         if not self.available(feed):
             raise KeyError(feed)
+        if panel is None and self.is_si(feed):
+            panel = self.panel(feed, self.deep_frame(feed))
         panel = self.panel(feed) if panel is None else panel
         if panel is None or panel.empty:
-            raise ValueError(f"no recorded {feed} history yet; record snapshots first (scripts/collect.py)")
-        snaps = len(self.source.history(feed))
+            raise ValueError(f"no {feed} history yet" + ("" if self.is_si(feed) else
+                                                         "; record snapshots first (scripts/collect.py)"))
+        snaps = self._history_len(feed, panel)
         t0 = time.time()
         models, cats = fc.train_all(panel, SPECS[feed], self.s.ml_use_model, self.s.ml_min_rows)
         log.info("trained %s forecasts on %s rows in %.1fs", feed, len(panel), time.time() - t0)
@@ -204,8 +250,27 @@ class MobilityML:
         with self._lock:
             self._auto[feed] = (time.time(), snaps)
             self._forecasts.pop(feed, None)
-            self._plan = None
+            self._plan = self._si_plan = None
         return models
+
+    def deep_frame(self, feed: str) -> pd.DataFrame:
+        """SI_TRAIN_PAGES pages of a Murska Sobota feed's history, cleaned (read once per process)."""
+        with self._lock:
+            if feed not in self._deep:
+                t0 = time.time()
+                self._deep[feed] = self.pipeline.build(self.source.fetch_deep(feed, self.s.si_train_pages))
+                log.info("read %s rows of %s history in %.0fs", len(self._deep[feed]), feed, time.time() - t0)
+            return self._deep[feed]
+
+    def train_si_link(self) -> dict | None:
+        """Measure how PM10 follows traffic in Murska Sobota on the deep history, and save it."""
+        if not (self.available("si_traffic") and self.available("si_air")):
+            raise KeyError("si_traffic and si_air")
+        info = murska.link(self.deep_frame("si_traffic"), self.deep_frame("si_air"))
+        self.store.save(SI_LINK, {"link": info})
+        with self._lock:
+            self._si_plan = None
+        return info
 
     def train_site(self) -> planning.SiteModel:
         """Fit the bike-station demand model on the recorded history and save it."""
@@ -261,6 +326,13 @@ class MobilityML:
         return res
 
     def _collecting(self, feed: str, snaps: int, hours: float, trained: bool = False) -> Insight:
+        if self.is_si(feed):
+            return Insight(kind="forecast", score=0.75, columns=[],
+                           title=("Forecast model is trained but not used yet" if trained else "No trained forecast model yet")
+                                 + f" ({snaps:,} hours of provider history read)",
+                           detail="The provider keeps a long hourly history, so nothing needs recording: train the model "
+                                  f"(./run.sh or scripts/train.py reads up to {self.s.si_train_pages} pages of it). "
+                                  "Until then forecasts assume no change.")
         step = max(self.s.poll_interval_s, 60) / 60
         if trained:
             title = f"Forecast model is trained but not used yet ({snaps} snapshots, {hours:.1f} h recorded)"
@@ -277,7 +349,8 @@ class MobilityML:
 
     def _insights(self, feed: str, res: Forecast) -> list[Insight]:
         out = []
-        card = next((c for c in res.models if c.horizon_min == 30), None)
+        mid = self.mid_horizon(feed)
+        card = next((c for c in res.models if c.horizon_min == mid), None)
         if not card or card.method != "xgboost":
             out.append(self._collecting(feed, res.history_snapshots, res.history_hours,
                                         trained=bool(card and card.trained_at)))
@@ -287,11 +360,11 @@ class MobilityML:
             drivers = f" Driven mostly by {', '.join(card.top_features[:3])}." if card.top_features else ""
             if card.skill is None:
                 title = "Model forecast in use (error not measured yet)"
-                detail = (f"Trained on {card.train_rows} examples from {res.history_hours} h of history, too little "
+                detail = (f"Trained on {card.train_rows:,} examples from {res.history_hours:,.0f} h of history, too little "
                           "to also keep a test period." + drivers)
             else:
                 better = card.skill >= fc.MIN_SKILL
-                title = (f"Model forecast: {card.skill * 100:.0f}% more accurate than 'no change' at 30 min" if better
+                title = (f"Model forecast: {card.skill * 100:.0f}% more accurate than 'no change' at {fc.hlabel(mid)}" if better
                          else "Model forecast in use; on this short history it is not yet better than 'no change'")
                 detail = (f"Typical error {fmt(card.mae)} {res.unit} (vs {fmt(card.baseline_mae)} assuming no change), "
                           f"checked on the most recent {card.test_rows} cases it had not seen." + drivers)
@@ -303,7 +376,7 @@ class MobilityML:
         for flag, ps in by_flag.items():
             out.append(Insight(kind="forecast", score=0.92, columns=[],
                                title=f"{len(ps)} {_noun(feed, len(ps))} {flag}",
-                               detail=", ".join(f"{p.name} ({fmt(p.now)} → {fmt(p.forecast.get('+60', p.now))} {res.unit})"
+                               detail=", ".join(f"{p.name} ({fmt(p.now)} → {fmt(p.forecast.get(f'+{self.horizons(feed)[-1]}', p.now))} {res.unit})"
                                                 for p in ps[:6]) + "."))
         if feed == "vehicles" and res.predictions:
             now = np.mean([p.now for p in res.predictions if p.now is not None])
@@ -312,6 +385,22 @@ class MobilityML:
                                title=f"Public transport speed in the next hour: {fmt(now)} → {fmt(later)} km/h",
                                detail=f"Average over {len(res.predictions)} areas the buses, trolleybuses and trams "
                                       "serve. Lower speed means more congestion."))
+        if self.is_si(feed) and res.predictions and any(m.method == "xgboost" for m in res.models):
+            last = f"+{self.horizons(feed)[-1]}"
+            at = pd.Timestamp(res.at).tz_convert(murska.TZ) if res.at else None
+            when = f" after {at:%a %d %b %H:00}" if at is not None else ""
+            if feed == "si_traffic":
+                now = sum(p.now or 0 for p in res.predictions)
+                later = sum(p.forecast.get(last, p.now or 0) for p in res.predictions)
+                out.append(Insight(kind="forecast", score=0.88, columns=[],
+                                   title=f"Traffic in the next {fc.hlabel(self.horizons(feed)[-1])}: {fmt(now)} → {fmt(later)} vehicles/h",
+                                   detail=f"All {len(res.predictions)} counters together, from the newest hour{when}."))
+            else:
+                worst = max(res.predictions, key=lambda p: p.forecast.get(last, 0))
+                v = worst.forecast.get(last, 0)
+                out.append(Insight(kind="forecast", score=0.88, columns=[],
+                                   title=f"Highest PM10 expected in {fc.hlabel(self.horizons(feed)[-1])}: {worst.name}, {fmt(v)} µg/m³",
+                                   detail=f"That is {murska.air.band('pm10', v)} on the European Air Quality Index{when}."))
         return out
 
     # ------------------------------------------------------------------ planning
@@ -323,6 +412,25 @@ class MobilityML:
             p = self._make_plan()
             self._plan = (time.time(), p)
             return p
+
+    def plan_si(self) -> Plan:
+        """What Murska Sobota could build or change (app/ml/murska.py)."""
+        with self._lock:
+            if self._si_plan and time.time() - self._si_plan[0] < 900:
+                return self._si_plan[1]
+        get = lambda k: self._frame(k) if k in getattr(self.source, "feeds", {}) else None
+        traffic, air_df = get("si_traffic"), get("si_air")
+        saved = self.store.load(SI_LINK)
+        link = saved["link"] if saved and saved.get("link") else (
+            murska.link(traffic, air_df) if traffic is not None and air_df is not None else None)
+        p = murska.plan(traffic, air_df, get("si_bikes"), get("si_settlements"), get("si_streets"), link)
+        with self._lock:
+            self._si_plan = (time.time(), p)
+        return p
+
+    def si_coverage(self) -> pd.DataFrame:
+        get = lambda k: self._frame(k) if k in getattr(self.source, "feeds", {}) else None
+        return murska.coverage(get("si_bikes"), get("si_settlements"), get("si_streets"))
 
     def _site_inputs(self, live: bool = True) -> SimpleNamespace:
         """What every planning model sees. live=False (training) uses only recorded history."""
@@ -482,6 +590,12 @@ class MobilityML:
 
     def insights_for(self, dataset_id: str) -> list[Insight]:
         feed = dataset_id.removesuffix("@history")
+        if feed in ("si_bikes", "si_settlements", "si_streets", "si_districts"):
+            try:
+                return self._register_insights(feed)
+            except Exception:
+                log.exception("cross-dataset insights for %s failed", feed)
+                return []
         if not self.available(feed):
             return []
         try:
@@ -489,6 +603,39 @@ class MobilityML:
         except Exception:
             log.exception("forecast for %s failed", feed)
             return []
+
+    def _register_insights(self, feed: str) -> list[Insight]:
+        """The registers on their own are short lists; joined together they say who has bike access."""
+        cov = self.si_coverage()
+        if cov.empty or not cov["stations"].sum():
+            return []
+        out = []
+        served, unserved = cov[cov["stations"] > 0], cov[cov["stations"] == 0]
+        street_share = served["streets"].sum() / max(cov["streets"].sum(), 1)
+        out.append(Insight(
+            kind="status", score=0.97, columns=["settlement"],
+            title=f"{len(served)} of the municipality's {len(cov)} settlements have a bike docking station",
+            detail="With a station: " + ", ".join(f"{r.settlement} ({r.stations}, {r.docks} docks)" for r in served.itertuples())
+                   + f". They hold {100 * street_share:.0f}% of the named streets. Without one: "
+                   + ", ".join(f"{r.settlement}" + (f" ({r.streets} streets)" if r.streets else "") for r in unserved.itertuples())
+                   + "."))
+        big = unserved[unserved["streets"] > 0]
+        if len(big):
+            r = big.iloc[0]
+            out.append(Insight(
+                kind="recommendation", score=0.93, columns=["settlement", "streets"],
+                title=f"{r['settlement']} is the largest settlement without a bike station ({r['streets']} named streets)",
+                detail="Next: " + ", ".join(f"{x.settlement} ({x.streets})" for x in big.iloc[1:4].itertuples())
+                       + ". See “What the city could build or change”."))
+        if feed == "si_settlements" and "named_streets" in cov:
+            plain = cov[~cov["named_streets"]]
+            if len(plain):
+                out.append(Insight(
+                    kind="status", score=0.7, columns=["has_named_streets"],
+                    title=f"{len(plain)} settlements use house numbers only",
+                    detail=", ".join(plain["settlement"]) + ": addresses there are the village name and a number, "
+                           "which matters for deliveries, emergency services and navigation apps."))
+        return out
 
     def status(self) -> dict:
         out = {"model_dir": str(self.store.dir), "auto_train": self.s.ml_auto_train}
@@ -518,13 +665,26 @@ def _r(v, nd: int = 2):
 
 def _noun(feed: str, n: int) -> str:
     return {"bikes": "station" if n == 1 else "stations", "parking": "car park" if n == 1 else "car parks",
-            "vehicles": "area" if n == 1 else "areas"}[feed]
+            "vehicles": "area" if n == 1 else "areas", "si_traffic": "counter" if n == 1 else "counters",
+            "si_air": "air station" if n == 1 else "air stations"}[feed]
 
 
 def _flag(feed: str, now, f: dict[str, float], cap: float | None) -> str | None:
     if now is None or (isinstance(now, float) and np.isnan(now)) or not f:
         return None
-    later = f.get("+60", f[max(f)])
+    later = f.get("+60", f[max(f)]) if feed not in SI_FEEDS else f[max(f, key=lambda k: int(k[1:]))]
+    if feed == "si_traffic":
+        top = max(f.values())
+        if top >= 1.5 * max(now, 1) and top >= 50:
+            return "expected to get much busier"
+        return None
+    if feed == "si_air":
+        top = max(f.values())
+        if now <= murska.air.EU_PM10_DAY < top:
+            return f"PM10 may rise above {murska.air.EU_PM10_DAY} µg/m³"
+        if now > murska.air.EU_PM10_DAY >= later:
+            return f"PM10 expected to fall below {murska.air.EU_PM10_DAY} µg/m³"
+        return None
     soon = min(f.values()) if feed != "vehicles" else None
     if feed == "bikes":
         if now <= 1:

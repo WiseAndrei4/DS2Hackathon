@@ -17,6 +17,7 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
+from app.ml.forecast import hlabel
 from app.models import Report
 
 METHOD_WORDS = {"xgboost": "model forecast", "persistence": "no change", "heuristic": "rule of thumb"}
@@ -261,10 +262,10 @@ class Charts:
         if not f.predictions:
             return []
         hs = sorted({int(k[1:]) for p in f.predictions for k in p.forecast})
-        n = len(f.predictions) if feed == "vehicles" else 1
+        n = len(f.predictions) if feed in ("vehicles", "si_air") else 1
         total = lambda key: sum((p.forecast.get(key, p.now) if key else p.now) or 0 for p in f.predictions) / n
-        out = [{"type": "line", "title": f"{f.target.capitalize()} — now and ahead ({'average' if n > 1 else 'total'})",
-                "unit": f.unit, "x": ["now"] + [f"+{h} min" for h in hs],
+        out = [{"type": "line", "title": f"{f.target[:1].upper() + f.target[1:]} — now and ahead ({'average' if n > 1 else 'total'})",
+                "unit": f.unit, "x": ["now"] + [f"+{hlabel(h)}" for h in hs],
                 "series": [{"name": f.target, "values": [round(total(None), 1)] + [round(total(f"+{h}"), 1) for h in hs]}]}]
         last = f"+{hs[-1]}"
         delta = sorted(f.predictions, key=lambda p: p.forecast.get(last, 0) - (p.now or 0))
@@ -273,7 +274,7 @@ class Charts:
             out[0]["note"] = ("The forecast stays flat: no trained model is in use for this feed "
                               "(see “How the forecasts work” for why).")
             moves = []
-        out.append(bar(f"Expected change in the next {hs[-1]} min", [
+        out.append(bar(f"Expected change in the next {hlabel(hs[-1])}", [
             {"label": p.name, "value": round(p.forecast.get(last, 0) - (p.now or 0), 1),
              "note": f"{p.now or 0:.0f} → {p.forecast.get(last, 0):.0f}"} for p in moves], f.unit))
         df = pd.DataFrame([{"latitude": p.latitude, "longitude": p.longitude, "name": p.name, "now": p.now,
@@ -282,7 +283,7 @@ class Charts:
         if coords(df):
             df["d"] = df["later"] - df["now"]
             lab = lambda x: f"{x['name']}: {x['now']:.0f} → {x['later']:.0f} {f.unit}" + (f" ({x['flag']})" if x["flag"] else "")
-            out.append(mapchart(f"Where it goes up or down in {hs[-1]} min", [
+            out.append(mapchart(f"Where it goes up or down in {hlabel(hs[-1])}", [
                 {"name": "going up", "slot": 1, "points": pts(df[df["d"] > 0], lab, lambda x: abs(x["d"]))},
                 {"name": "going down", "slot": 2, "points": pts(df[df["d"] < 0], lab, lambda x: abs(x["d"]))},
                 {"name": "no change", "slot": "context", "points": pts(df[df["d"] == 0], lab)}]))
@@ -334,12 +335,12 @@ class Charts:
         if cards:
             items = []
             for m in cards:
-                items.append({"label": f"+{m.horizon_min} min · model", "value": _r(m.mae, 2), "note": method_words(m.method)})
+                items.append({"label": f"+{hlabel(m.horizon_min)} · model", "value": _r(m.mae, 2), "note": method_words(m.method)})
                 if m.baseline_mae is not None:
-                    items.append({"label": f"+{m.horizon_min} min · no change", "value": _r(m.baseline_mae, 2)})
+                    items.append({"label": f"+{hlabel(m.horizon_min)} · no change", "value": _r(m.baseline_mae, 2)})
             out.append(bar(f"Typical error, lower is better ({f.target})", items, f.unit))
             out.append(bar("How much better than assuming no change", [
-                {"label": f"+{m.horizon_min} min", "value": round(100 * (m.skill or 0), 0)} for m in cards], "%"))
+                {"label": f"+{hlabel(m.horizon_min)}", "value": round(100 * (m.skill or 0), 0)} for m in cards], "%"))
         feats = next((m.top_features for m in f.models if m.top_features), [])
         if feats:
             out.append(bar("What the model looks at most (most important first)",
